@@ -5,6 +5,33 @@ import { logDeviceEvent } from "@/lib/device-events";
 import type { Device, Profile } from "@/lib/supabase/types";
 
 /**
+ * Reintenta una llamada a Mercado Pago ante una falla TRANSITORIA (sin
+ * respuesta/timeout, o un 5xx de MP) — nunca ante un error de los
+ * nuestros (4xx: token inválido, dato mal armado, etc.), porque eso no
+ * se arregla reintentando. Ver nota más abajo sobre por qué esto vive
+ * ACÁ (dentro del webhook) y no en mpFetch/crearOrdenMontoFijo en
+ * general: ese cambio quedaría mejor en una segunda pasada, esto es la
+ * corrección mínima para el bug puntual reportado.
+ */
+async function conReintentos<T>(fn: () => Promise<T>, intentos = 3): Promise<T> {
+  let ultimoError: unknown;
+  for (let intento = 1; intento <= intentos; intento++) {
+    try {
+      return await fn();
+    } catch (err) {
+      ultimoError = err;
+      const esTransitorio =
+        !(err instanceof MercadoPagoError) ||
+        err.status === undefined ||
+        err.status >= 500;
+      if (!esTransitorio || intento === intentos) break;
+      await new Promise((resolve) => setTimeout(resolve, 400 * intento));
+    }
+  }
+  throw ultimoError;
+}
+
+/**
  * Webhook de Mercado Pago. Cada dueño tiene que cargar ESTA MISMA url en
  * su propia cuenta de MP — pero OJO, desde la migración a la Orders API
  * (ver mercadopago.ts) esto ya NO se hace por-orden con un campo
@@ -65,13 +92,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, ignored: true });
   }
 
+  // Guardado en una variable aparte (en vez de usar profile.mp_access_token
+  // directo) a propósito: TypeScript angosta el `!profile?.mp_access_token`
+  // de arriba para accesos directos, pero esa angostura NO se mantiene
+  // dentro de una función flecha (closure) como las que le pasamos a
+  // conReintentos() más abajo — con una const así, sí.
+  const mpToken = profile.mp_access_token;
+
   let orden;
   try {
-    orden = await obtenerOrden(profile.mp_access_token, String(orderId));
+    // Con reintentos: una falla transitoria acá (timeout, 5xx de MP) no
+    // tiene que perder la notificación entera. Antes de esta llamada
+    // todavía no se guardó nada en nuestra base (ni mp_payments ni
+    // device_commands), así que reintentar es 100% seguro.
+    orden = await conReintentos(() => obtenerOrden(mpToken, String(orderId)));
   } catch (err) {
     const msg = err instanceof MercadoPagoError ? err.message : "error desconocido";
     console.error("Webhook de MP: no se pudo consultar la orden " + orderId + ": " + msg);
-    return NextResponse.json({ ok: true, error: "no se pudo consultar la orden" });
+    // OJO status != 200: si devolviéramos ok:true acá, Mercado Pago da
+    // por entregada la notificación y NUNCA la reintenta solo — con un
+    // 502 sí reintenta agresivamente (ver comentario arriba del todo de
+    // este archivo), y como todavía no persistimos nada, un reintento
+    // de MP más adelante es exactamente lo que hace falta.
+    return NextResponse.json(
+      { ok: false, error: "no se pudo consultar la orden" },
+      { status: 502 }
+    );
   }
 
   // "processed" = orden pagada con éxito. Cualquier otro estado (created,
@@ -204,14 +250,30 @@ export async function POST(request: Request) {
   // como el viejo bloqueo por PUT. El QR de empleado es siempre monto
   // fijo, así que se re-arma con la misma lógica, contra su propia
   // caja (empleado_pos_id), sin tocar la orden del QR principal.
+  //
+  // OJO con reintentos (bug reportado nov/dic 2026 — "cada tanto" el QR
+  // quedaba mostrando 'Esperando al cajero' hasta que el dueño entraba
+  // al panel y apretaba Guardar de nuevo): a esta altura mp_payments YA
+  // tiene la fila de este pago (ver el insert más arriba), así que si
+  // esto falla y devolviéramos un status de error, Mercado Pago
+  // reintentaría el webhook entero — pero el dedupe de ahí arriba
+  // (yaProcesado) cortaría ese reintento altiro, sin volver a pasar por
+  // acá. O sea: un reintento de MP NO sirve para este paso puntual, por
+  // eso el reintento tiene que ser nuestro, ACÁ, antes de rendirnos. Si
+  // aun así las 3 veces fallan (corte largo del lado de Mercado Pago),
+  // queda igual que antes: el dueño re-guarda el precio a mano y
+  // vuelve a andar — pero ahora eso va a hacer falta muchísimo menos
+  // seguido.
   if (esPagoDeEmpleado) {
     if (device.empleado_mp_monto_fijo && device.empleado_pos_id) {
       try {
-        await crearOrdenMontoFijo(
-          profile.mp_access_token,
-          device.empleado_pos_id,
-          device.empleado_caja_name ?? "QRcade-Empleado",
-          Number(device.empleado_mp_monto_fijo)
+        await conReintentos(() =>
+          crearOrdenMontoFijo(
+            mpToken,
+            device.empleado_pos_id!,
+            device.empleado_caja_name ?? "QRcade-Empleado",
+            Number(device.empleado_mp_monto_fijo)
+          )
         );
       } catch (err) {
         console.error("No se pudo re-armar la orden de empleado tras el pago:", err);
@@ -219,11 +281,13 @@ export async function POST(request: Request) {
     }
   } else if (device.mode === "fijo" && device.mp_monto_fijo && device.pos_id) {
     try {
-      await crearOrdenMontoFijo(
-        profile.mp_access_token,
-        device.pos_id,
-        device.caja_name ?? "QRcade",
-        Number(device.mp_monto_fijo)
+      await conReintentos(() =>
+        crearOrdenMontoFijo(
+          mpToken,
+          device.pos_id!,
+          device.caja_name ?? "QRcade",
+          Number(device.mp_monto_fijo)
+        )
       );
     } catch (err) {
       console.error("No se pudo re-armar la orden de monto fijo tras el pago:", err);
