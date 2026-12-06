@@ -1,5 +1,7 @@
 import { requireAdmin } from "@/lib/supabase/auth";
 import { CreateUserForm } from "@/components/admin/CreateUserForm";
+import { SuscripcionUsuarioRow } from "@/components/admin/SuscripcionUsuarioRow";
+import { obtenerSuscripcionAction } from "@/lib/actions/admin";
 import type { Profile } from "@/lib/supabase/types";
 
 export default async function AdminUsuariosPage() {
@@ -11,6 +13,12 @@ export default async function AdminUsuariosPage() {
     .eq("role", "usuario")
     .order("created_at", { ascending: false })
     .returns<Profile[]>();
+
+  // Ver migración 0021 -- una query por dueño (son pocos, no vale la
+  // pena complicar esto con un join server-side todavía).
+  const suscripciones = await Promise.all(
+    (users ?? []).map((u) => obtenerSuscripcionAction(u.id))
+  );
 
   return (
     <div>
@@ -31,24 +39,32 @@ export default async function AdminUsuariosPage() {
                 Todavía no creaste ningún usuario.
               </p>
             )}
-            {(users ?? []).map((u) => (
+            {(users ?? []).map((u, i) => (
               <div
                 key={u.id}
-                className="flex items-center justify-between rounded-lg border border-line px-4 py-3"
+                className="rounded-lg border border-line px-4 py-3"
               >
-                <div>
-                  <div className="text-sm font-semibold">
-                    {u.display_name ?? u.username}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold">
+                      {u.display_name ?? u.username}
+                    </div>
+                    <div className="text-xs text-ink-faint">@{u.username}</div>
                   </div>
-                  <div className="text-xs text-ink-faint">@{u.username}</div>
+                  <div className="text-right text-xs">
+                    {u.must_change_password ? (
+                      <span className="text-warn">Sin activar</span>
+                    ) : (
+                      <span className="text-ok">Activo</span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-right text-xs">
-                  {u.must_change_password ? (
-                    <span className="text-warn">Sin activar</span>
-                  ) : (
-                    <span className="text-ok">Activo</span>
-                  )}
-                </div>
+
+                <SuscripcionUsuarioRow
+                  ownerId={u.id}
+                  nombreDueño={u.display_name ?? u.username}
+                  inicial={suscripciones[i]}
+                />
               </div>
             ))}
           </div>

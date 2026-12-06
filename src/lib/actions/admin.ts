@@ -1,9 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateTemporaryPassword, generateClaimCode } from "@/lib/device-codes";
+import { crearPlanSuscripcion } from "@/lib/mercadopago-suscripcion";
 import type { DeviceKind } from "@/lib/supabase/types";
 
 async function requireAdminSession() {
@@ -288,4 +290,114 @@ export async function uploadFirmwareAction(
 
   revalidatePath("/admin/firmware");
   return { ok: true };
+}
+
+// ============================================================================
+//   SUSCRIPCIÓN DE LA APP (lo que QRcade/Gonzalo le cobra a cada dueño)
+// ============================================================================
+// Ver migración 0021 y mercadopago-suscripcion.ts -- TOTALMENTE separado
+// del Mercado Pago de cada dueño (ese cobra a SUS clientes, este le
+// cobra al dueño por usar la app). El gate de acceso al panel es 100%
+// MANUAL (columna habilitado): nada de lo de acá abajo bloquea ni
+// desbloquea a nadie por sí solo, eso lo decide Gonzalo a mano desde
+// /admin/usuarios.
+
+export interface EstadoSuscripcion {
+  habilitado: boolean;
+  monto: number | null;
+  estado_pago: string;
+  mp_plan_id: string | null;
+  init_point: string | null;
+}
+
+/** Trae (o crea en blanco) la fila de suscripción de un dueño. */
+export async function obtenerSuscripcionAction(ownerId: string): Promise<EstadoSuscripcion> {
+  await requireAdminSession();
+  const admin = createAdminClient();
+
+  const { data } = await admin
+    .from("app_suscripciones")
+    .select("habilitado, monto, estado_pago, mp_plan_id")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+
+  return {
+    habilitado: data?.habilitado ?? false,
+    monto: data?.monto ?? null,
+    estado_pago: data?.estado_pago ?? "sin_configurar",
+    mp_plan_id: data?.mp_plan_id ?? null,
+    init_point: null,
+  };
+}
+
+/**
+ * Prende/apaga el acceso al panel de ESTE dueño -- a mano, sin
+ * importar nada de lo que diga Mercado Pago. Crea la fila si todavía no
+ * existe (dueño nunca tuvo suscripción configurada).
+ */
+export async function toggleHabilitadoSuscripcionAction(
+  ownerId: string,
+  habilitado: boolean
+): Promise<void> {
+  await requireAdminSession();
+  const admin = createAdminClient();
+
+  const { error } = await admin
+    .from("app_suscripciones")
+    .upsert(
+      { owner_id: ownerId, habilitado, updated_at: new Date().toISOString() },
+      { onConflict: "owner_id" }
+    );
+
+  if (error) throw new Error(error.message);
+  revalidatePath("/admin/usuarios");
+}
+
+/**
+ * Setea o edita el monto mensual de un dueño -- SIEMPRE crea un plan
+ * NUEVO en Mercado Pago (los preapproval_plan no se editan in-place) y
+ * devuelve el link de pago (init_point) para que Gonzalo se lo pase al
+ * dueño. El plan viejo (si había) queda huérfano en MP, inofensivo.
+ *
+ * A propósito esto NO toca la columna `habilitado` -- setear un monto y
+ * habilitar el panel son dos decisiones independientes (ver los dos
+ * botones separados en /admin/usuarios).
+ */
+export async function setMontoSuscripcionAction(
+  ownerId: string,
+  montoMensual: number,
+  nombreDueño: string
+): Promise<{ initPoint: string | null }> {
+  await requireAdminSession();
+
+  if (!Number.isFinite(montoMensual) || montoMensual <= 0) {
+    throw new Error("El monto tiene que ser mayor a 0.");
+  }
+
+  const admin = createAdminClient();
+  const hdrs = await headers();
+  const host = hdrs.get("host");
+  const backUrl = host ? `https://${host}/dashboard/suscripcion` : "https://qrcade.dev/dashboard/suscripcion";
+
+  const plan = await crearPlanSuscripcion(
+    `QRcade — suscripción mensual de ${nombreDueño}`,
+    montoMensual,
+    backUrl
+  );
+
+  const { error } = await admin.from("app_suscripciones").upsert(
+    {
+      owner_id: ownerId,
+      monto: montoMensual,
+      mp_plan_id: plan.id,
+      mp_preapproval_id: null, // plan nuevo -- hasta que el dueño lo autorice, no hay preapproval propia todavía
+      estado_pago: "pendiente",
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "owner_id" }
+  );
+
+  if (error) throw new Error(error.message);
+  revalidatePath("/admin/usuarios");
+  return { initPoint: plan.initPoint };
 }
