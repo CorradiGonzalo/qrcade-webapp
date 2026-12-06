@@ -271,7 +271,7 @@ export async function POST(request: Request) {
           crearOrdenMontoFijo(
             mpToken,
             device.empleado_pos_id!,
-            device.empleado_caja_name ?? "QRcade-Empleado",
+            device.empleado_caja_name ?? "NexoQR-Empleado",
             Number(device.empleado_mp_monto_fijo)
           )
         );
@@ -285,7 +285,7 @@ export async function POST(request: Request) {
         crearOrdenMontoFijo(
           mpToken,
           device.pos_id!,
-          device.caja_name ?? "QRcade",
+          device.caja_name ?? "NexoQR",
           Number(device.mp_monto_fijo)
         )
       );

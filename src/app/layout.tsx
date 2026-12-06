@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "QRcade · Panel",
-  description: "Panel de administración de máquinas QRcade",
+  title: "NexoQR · Panel",
+  description: "Panel de administración de máquinas NexoQR",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

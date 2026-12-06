@@ -3,7 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { obtenerPreapproval } from "@/lib/mercadopago-suscripcion";
 
 /**
- * Webhook de la suscripción que QRcade le cobra a cada DUEÑO (ver
+ * Webhook de la suscripción que NexoQR le cobra a cada DUEÑO (ver
  * migración 0021) -- TOTALMENTE separado de /api/mp/webhook (ese es
  * el de los pagos de los CLIENTES de cada dueño, con el Mercado Pago
  * de cada uno). Acá la cuenta de Mercado Pago es la de Gonzalo, y hay

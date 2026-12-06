@@ -102,8 +102,8 @@ export async function GET(
     color: rgb(0.35, 0.35, 0.35),
   });
 
-  page.drawText("QRcade", {
-    x: (width - fontBold.widthOfTextAtSize("QRcade", 10)) / 2,
+  page.drawText("NexoQR", {
+    x: (width - fontBold.widthOfTextAtSize("NexoQR", 10)) / 2,
     y: 40,
     size: 10,
     font: fontBold,

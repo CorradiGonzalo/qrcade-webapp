@@ -1,6 +1,6 @@
-# QRcade — Panel de administración
+# NexoQR — Panel de administración
 
-Panel web para gestionar la flota de máquinas QRcade (ESP32). Next.js 16
+Panel web para gestionar la flota de máquinas NexoQR (ESP32). Next.js 16
 (App Router) + Supabase (Postgres, Auth, RLS, Storage).
 
 ## Qué incluye este primer corte
@@ -72,7 +72,7 @@ en cada máquina (`/dashboard/maquinas/[id]/cobro`), el dueño elige:
   dueño carga una lista de combos `{monto, fichas}` en la misma
   pantalla, y sólo se acredita si el pago coincide EXACTO con un monto
   de la lista (sin match, no se acredita nada — eso lo arregla cada
-  dueño con su cliente, no es un caso que QRcade tenga que resolver).
+  dueño con su cliente, no es un caso que NexoQR tenga que resolver).
 
 Los pagos se confirman vía webhook (`POST /api/mp/webhook`) — cada
 dueño tiene que pegar esa URL en su propia cuenta de MP (Tu negocio →

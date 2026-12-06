@@ -1,7 +1,7 @@
 import "server-only";
 
 /**
- * Cliente de Mercado Pago para la suscripción que QRcade (Gonzalo) le
+ * Cliente de Mercado Pago para la suscripción que NexoQR (Gonzalo) le
  * cobra a cada DUEÑO por el uso de la app -- ARCHIVO SEPARADO a
  * propósito de `mercadopago.ts` (el que usa el token de CADA DUEÑO para
  * cobrarles a SUS clientes). Acá el token es el de Gonzalo
@@ -37,7 +37,7 @@ function token(): string {
   const t = process.env.MERCADOPAGO_SUSCRIPCION_ACCESS_TOKEN;
   if (!t) {
     throw new MercadoPagoSuscripcionError(
-      "Falta configurar MERCADOPAGO_SUSCRIPCION_ACCESS_TOKEN (la cuenta de Mercado Pago de QRcade para cobrar la suscripción)."
+      "Falta configurar MERCADOPAGO_SUSCRIPCION_ACCESS_TOKEN (la cuenta de Mercado Pago de NexoQR para cobrar la suscripción)."
     );
   }
   return t;

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -29,10 +30,8 @@ export function AdminSidebar({
       {/* Barra superior — sólo en mobile, reemplaza al sidebar fijo */}
       <div className="flex items-center justify-between border-b border-line bg-sidebar px-4 py-3 md:hidden">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-[26px] w-[26px] items-center justify-center rounded-lg bg-brand">
-            <div className="h-2.5 w-2.5 rounded-sm border-2 border-[#dbe6ff]" />
-          </div>
-          <div className="text-[15px] font-bold tracking-tight">QRcade</div>
+          <Image src="/nexoqr-mark.png" alt="" width={26} height={26} />
+          <div className="text-[15px] font-bold tracking-tight">NexoQR</div>
         </div>
         <button
           type="button"
@@ -57,10 +56,8 @@ export function AdminSidebar({
         }`}
       >
         <div className="mb-9 flex items-center gap-2.5 px-1.5">
-          <div className="flex h-[30px] w-[30px] items-center justify-center rounded-lg bg-brand">
-            <div className="h-3 w-3 rounded-sm border-2 border-[#dbe6ff]" />
-          </div>
-          <div className="text-[17px] font-bold tracking-tight">QRcade</div>
+          <Image src="/nexoqr-mark.png" alt="" width={30} height={30} />
+          <div className="text-[17px] font-bold tracking-tight">NexoQR</div>
         </div>
 
         <div className="mb-2 px-2.5 text-[11px] font-bold tracking-wide text-ink-faint">

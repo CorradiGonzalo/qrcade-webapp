@@ -293,7 +293,7 @@ export async function uploadFirmwareAction(
 }
 
 // ============================================================================
-//   SUSCRIPCIÓN DE LA APP (lo que QRcade/Gonzalo le cobra a cada dueño)
+//   SUSCRIPCIÓN DE LA APP (lo que NexoQR/Gonzalo le cobra a cada dueño)
 // ============================================================================
 // Ver migración 0021 y mercadopago-suscripcion.ts -- TOTALMENTE separado
 // del Mercado Pago de cada dueño (ese cobra a SUS clientes, este le
@@ -386,7 +386,7 @@ export async function setMontoSuscripcionAction(
   const backUrl = host ? `https://${host}/dashboard` : "https://qrcade.dev/dashboard";
 
   const plan = await crearPlanSuscripcion(
-    `QRcade — suscripción mensual de ${nombreDueño}`,
+    `NexoQR — suscripción mensual de ${nombreDueño}`,
     montoMensual,
     backUrl
   );

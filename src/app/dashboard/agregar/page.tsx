@@ -24,7 +24,7 @@ export default function AgregarMaquinaPage() {
         <ClaimDeviceForm />
 
         <div className="mt-4 rounded-lg border border-info-line bg-info-bg px-4 py-3.5 text-center text-[11px] text-info">
-          Solo las máquinas que instaló QRcade generan este código — si el
+          Solo las máquinas que instaló NexoQR generan este código — si el
           tuyo no aparece, contactá a soporte.
         </div>
       </div>

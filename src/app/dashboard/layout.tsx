@@ -14,7 +14,7 @@ export default async function DashboardLayout({
   if (profile.role === "admin") redirect("/admin/equipos");
   if (profile.role === "operador") redirect("/operador");
 
-  // Suscripción de la app (lo que QRcade le cobra al DUEÑO) — ver
+  // Suscripción de la app (lo que NexoQR le cobra al DUEÑO) — ver
   // migración 0021. A propósito el bloqueo se renderiza ACÁ DENTRO del
   // layout (en vez de un redirect a una página aparte) para no abrir la
   // puerta a un loop de redirects: esta misma ruta es la única que
@@ -30,7 +30,7 @@ export default async function DashboardLayout({
         <div className="w-full max-w-[420px] rounded-2xl border border-line bg-surface p-6 text-center">
           <h1 className="mb-2 text-lg font-bold">Acceso al panel desactivado</h1>
           <p className="text-sm text-ink-muted">
-            Tu acceso al panel de QRcade está desactivado temporalmente.
+            Tu acceso al panel de NexoQR está desactivado temporalmente.
             Tus máquinas siguen funcionando con total normalidad — esto
             sólo afecta a este panel. Contactanos para reactivarlo.
           </p>

@@ -116,10 +116,10 @@ const PASOS = [
           mercadopago.com.ar/developers/panel/app
         </a>{" "}
         con la MISMA cuenta de Mercado Pago que cargaste como Access Token
-        en QRcade. Mercado Pago te va a pedir un código por SMS, WhatsApp o
+        en NexoQR. Mercado Pago te va a pedir un código por SMS, WhatsApp o
         llamada al celular asociado a la cuenta — es un paso de seguridad
         de ellos, nadie más puede hacer esto por vos (ni siquiera el admin
-        de QRcade).
+        de NexoQR).
       </>
     ),
   },
@@ -168,7 +168,7 @@ const PASOS = [
         Al guardar, Mercado Pago te va a mostrar una &quot;clave
         secreta&quot; — no hace falta que la copies ni la guardes en
         ningún lado para que esto funcione. Con este paso hecho, cada vez
-        que alguien pague en tu QR, Mercado Pago le va a avisar a QRcade
+        que alguien pague en tu QR, Mercado Pago le va a avisar a NexoQR
         automáticamente y la ficha va a caer sola.
       </>
     ),
