@@ -5,7 +5,7 @@ import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateTemporaryPassword, generateClaimCode } from "@/lib/device-codes";
-import { crearPlanSuscripcion } from "@/lib/mercadopago-suscripcion";
+import { crearPlanSuscripcion, cancelarPreapproval } from "@/lib/mercadopago-suscripcion";
 import type { DeviceKind } from "@/lib/supabase/types";
 
 async function requireAdminSession() {
@@ -307,6 +307,7 @@ export interface EstadoSuscripcion {
   monto: number | null;
   estado_pago: string;
   mp_plan_id: string | null;
+  mp_preapproval_id: string | null;
   init_point: string | null;
 }
 
@@ -317,7 +318,7 @@ export async function obtenerSuscripcionAction(ownerId: string): Promise<EstadoS
 
   const { data } = await admin
     .from("app_suscripciones")
-    .select("habilitado, monto, estado_pago, mp_plan_id")
+    .select("habilitado, monto, estado_pago, mp_plan_id, mp_preapproval_id")
     .eq("owner_id", ownerId)
     .maybeSingle();
 
@@ -326,6 +327,7 @@ export async function obtenerSuscripcionAction(ownerId: string): Promise<EstadoS
     monto: data?.monto ?? null,
     estado_pago: data?.estado_pago ?? "sin_configurar",
     mp_plan_id: data?.mp_plan_id ?? null,
+    mp_preapproval_id: data?.mp_preapproval_id ?? null,
     init_point: null,
   };
 }
@@ -377,7 +379,11 @@ export async function setMontoSuscripcionAction(
   const admin = createAdminClient();
   const hdrs = await headers();
   const host = hdrs.get("host");
-  const backUrl = host ? `https://${host}/dashboard/suscripcion` : "https://qrcade.dev/dashboard/suscripcion";
+  // No hay una página /dashboard/suscripcion separada a propósito (ver
+  // layout del dashboard: el bloqueo está embebido ahí mismo, sin rutas
+  // nuevas, para no abrir la puerta a un loop de redirects). El dueño
+  // vuelve simplemente al dashboard después de autorizar en MP.
+  const backUrl = host ? `https://${host}/dashboard` : "https://qrcade.dev/dashboard";
 
   const plan = await crearPlanSuscripcion(
     `QRcade — suscripción mensual de ${nombreDueño}`,
@@ -400,4 +406,39 @@ export async function setMontoSuscripcionAction(
   if (error) throw new Error(error.message);
   revalidatePath("/admin/usuarios");
   return { initPoint: plan.initPoint };
+}
+
+/**
+ * Cancela el COBRO en Mercado Pago (no el acceso al panel) -- para
+ * cuando un dueño le pide a Gonzalo darse de baja. Llama a la API de MP
+ * para cancelar la preapproval autorizada y deja estado_pago en
+ * "cancelada" como referencia. A propósito NO toca `habilitado`: si
+ * Gonzalo también quiere cortarle el panel, lo hace aparte con el otro
+ * botón -- son dos decisiones independientes, igual que siempre en esta
+ * pantalla.
+ */
+export async function cancelarCobroSuscripcionAction(ownerId: string): Promise<void> {
+  await requireAdminSession();
+  const admin = createAdminClient();
+
+  const { data, error: readError } = await admin
+    .from("app_suscripciones")
+    .select("mp_preapproval_id")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+
+  if (readError) throw new Error(readError.message);
+  if (!data?.mp_preapproval_id) {
+    throw new Error("Este dueño todavía no autorizó ningún cobro en Mercado Pago -- no hay nada que cancelar ahí.");
+  }
+
+  await cancelarPreapproval(data.mp_preapproval_id);
+
+  const { error } = await admin
+    .from("app_suscripciones")
+    .update({ estado_pago: "cancelada", updated_at: new Date().toISOString() })
+    .eq("owner_id", ownerId);
+
+  if (error) throw new Error(error.message);
+  revalidatePath("/admin/usuarios");
 }

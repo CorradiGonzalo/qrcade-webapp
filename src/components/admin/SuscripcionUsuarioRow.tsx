@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import {
   setMontoSuscripcionAction,
   toggleHabilitadoSuscripcionAction,
+  cancelarCobroSuscripcionAction,
 } from "@/lib/actions/admin";
 
 const ESTADO_LABELS: Record<string, { texto: string; clase: string }> = {
@@ -36,14 +37,17 @@ export function SuscripcionUsuarioRow({
     habilitado: boolean;
     monto: number | null;
     estado_pago: string;
+    mp_preapproval_id?: string | null;
   };
 }) {
   const [pending, startTransition] = useTransition();
   const [habilitado, setHabilitado] = useState(inicial.habilitado);
   const [estadoPago, setEstadoPago] = useState(inicial.estado_pago);
+  const [preapprovalId, setPreapprovalId] = useState(inicial.mp_preapproval_id ?? null);
   const [monto, setMonto] = useState(inicial.monto ? String(inicial.monto) : "");
   const [error, setError] = useState<string | null>(null);
   const [initPoint, setInitPoint] = useState<string | null>(null);
+  const [confirmandoCancelacion, setConfirmandoCancelacion] = useState(false);
 
   function toggle() {
     setError(null);
@@ -70,9 +74,29 @@ export function SuscripcionUsuarioRow({
       try {
         const { initPoint } = await setMontoSuscripcionAction(ownerId, num, nombreDueño);
         setEstadoPago("pendiente");
+        setPreapprovalId(null); // plan nuevo -- recién hay preapproval cuando el dueño autorice de nuevo
         setInitPoint(initPoint);
       } catch (err) {
         setError(err instanceof Error ? err.message : "No se pudo generar el plan.");
+      }
+    });
+  }
+
+  function cancelarCobro() {
+    if (!confirmandoCancelacion) {
+      setConfirmandoCancelacion(true);
+      return;
+    }
+    setError(null);
+    startTransition(async () => {
+      try {
+        await cancelarCobroSuscripcionAction(ownerId);
+        setEstadoPago("cancelada");
+        setPreapprovalId(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "No se pudo cancelar el cobro.");
+      } finally {
+        setConfirmandoCancelacion(false);
       }
     });
   }
@@ -98,10 +122,27 @@ export function SuscripcionUsuarioRow({
         </button>
       </div>
 
-      <div className="mb-2 text-[11px]">
-        <span className="text-ink-faint">Estado de pago: </span>
-        <span className={`font-semibold ${estadoInfo.clase}`}>{estadoInfo.texto}</span>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div>
+          <span className="text-ink-faint">Estado de pago: </span>
+          <span className={`font-semibold ${estadoInfo.clase}`}>{estadoInfo.texto}</span>
+        </div>
+        {preapprovalId && (
+          <button
+            disabled={pending}
+            onClick={cancelarCobro}
+            className="rounded-md border border-[#6b2323] bg-danger-bg px-2.5 py-1 text-[11px] font-semibold text-danger disabled:opacity-50"
+          >
+            {confirmandoCancelacion ? "¿Seguro? Confirmar" : "Cancelar cobro"}
+          </button>
+        )}
       </div>
+      {confirmandoCancelacion && (
+        <p className="mb-2 text-[11px] text-ink-faint">
+          Esto cancela el cobro recurrente en Mercado Pago para {nombreDueño} (no toca su acceso al panel). Volvé a
+          hacer clic para confirmar.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <input

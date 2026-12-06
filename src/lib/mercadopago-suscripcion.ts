@@ -144,6 +144,21 @@ export async function obtenerPreapproval(preapprovalId: string): Promise<Preappr
 }
 
 /**
+ * Cancela una suscripción (preapproval) YA AUTORIZADA en Mercado Pago --
+ * a partir de acá MP deja de cobrarle al dueño. Es lo que usa el botón
+ * "Cancelar cobro" de /admin/usuarios, para cuando un dueño pide dar de
+ * baja. A propósito esto es independiente del gate `habilitado`: cancelar
+ * el cobro no le saca el acceso al panel a nadie, eso lo decide Gonzalo
+ * aparte con el otro botón.
+ */
+export async function cancelarPreapproval(preapprovalId: string): Promise<void> {
+  await mpFetch(`/preapproval/${preapprovalId}`, {
+    method: "PUT",
+    body: { status: "cancelled" },
+  });
+}
+
+/**
  * Busca TODAS las preapproval (suscripciones autorizadas o pendientes)
  * que apunten a un plan dado -- se usa en el webhook para encontrar a
  * qué dueño corresponde una notificación cuando todavía no guardamos el
