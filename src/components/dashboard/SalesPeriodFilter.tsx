@@ -30,15 +30,22 @@ export function SalesPeriodFilter({ periodoActivo }: { periodoActivo: string }) 
 
   function irAPreset(key: string) {
     setMostrarCustom(false);
-    router.push(`${pathname}?periodo=${key}`, { scroll: false });
+    // Preservamos cualquier otro filtro ya aplicado (p.ej. ?monto=... del
+    // SalesAmountFilter) en vez de pisar toda la query string.
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("periodo", key);
+    params.delete("desde");
+    params.delete("hasta");
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
   }
 
   function aplicarCustom() {
     if (!desde || !hasta) return;
-    router.push(
-      `${pathname}?periodo=custom&desde=${desde}&hasta=${hasta}`,
-      { scroll: false }
-    );
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("periodo", "custom");
+    params.set("desde", desde);
+    params.set("hasta", hasta);
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
   }
 
   return (

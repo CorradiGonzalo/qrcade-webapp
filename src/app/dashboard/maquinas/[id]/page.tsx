@@ -11,6 +11,7 @@ import { listOperadoresAction } from "@/lib/actions/devices";
 import { DeviceNameEditor } from "@/components/dashboard/DeviceNameEditor";
 import { FirmwareBanner } from "@/components/dashboard/FirmwareBanner";
 import { SalesPeriodFilter } from "@/components/dashboard/SalesPeriodFilter";
+import { SalesAmountFilter } from "@/components/dashboard/SalesAmountFilter";
 import { resolverRangoFechas } from "@/lib/sales-period";
 import type {
   Device,
@@ -96,6 +97,35 @@ export default async function DeviceDetailPage(
     hasta: hastaParam,
   });
 
+  // Filtro por monto (ver SalesAmountFilter) — a propósito NO es un valor
+  // fijo: se arma más abajo a partir de lo que esta máquina puntual tiene
+  // configurado (monto fijo del QR principal / del QR de empleado / de
+  // cada combo cargado), así que una cafetera muestra hasta 2 botones y
+  // una peluchera en modo combo muestra uno por combo (hoy pueden ser
+  // más de 3; el día que el firmware de garra sume un tercer monto fijo
+  // propio, este mismo mecanismo ya lo va a mostrar sin tocar código).
+  const montoParamRaw = typeof sp.monto === "string" ? Number(sp.monto) : null;
+  const montoParam =
+    montoParamRaw !== null && Number.isFinite(montoParamRaw) ? montoParamRaw : null;
+
+  let montosConfigurados: number[] = [];
+  if (device.mode === "fijo" && device.mp_monto_fijo != null) {
+    montosConfigurados.push(Number(device.mp_monto_fijo));
+  }
+  if (device.empleado_mp_monto_fijo != null) {
+    montosConfigurados.push(Number(device.empleado_mp_monto_fijo));
+  }
+  if (device.mode === "combo") {
+    const { data: combos } = await supabase
+      .from("device_ficha_combos")
+      .select("monto")
+      .eq("device_id", device.id);
+    for (const c of combos ?? []) {
+      if (c.monto != null) montosConfigurados.push(Number(c.monto));
+    }
+  }
+  montosConfigurados = Array.from(new Set(montosConfigurados)).sort((a, b) => a - b);
+
   let pagosQuery = supabase
     .from("mp_payments")
     .select("amount, fichas_dispensed, status, created_at")
@@ -105,6 +135,7 @@ export default async function DeviceDetailPage(
 
   if (rango.desde) pagosQuery = pagosQuery.gte("created_at", rango.desde.toISOString());
   if (rango.hasta) pagosQuery = pagosQuery.lt("created_at", rango.hasta.toISOString());
+  if (montoParam !== null) pagosQuery = pagosQuery.eq("amount", montoParam);
 
   const { data: pagos } = await pagosQuery;
 
@@ -216,6 +247,7 @@ export default async function DeviceDetailPage(
             </div>
 
             <SalesPeriodFilter periodoActivo={rango.periodo} />
+            <SalesAmountFilter montos={montosConfigurados} montoActivo={montoParam} />
 
             {(totalFichasGratis ?? 0) > 0 && (
               <div className="mb-4 rounded-lg border border-line-soft bg-surface-2 px-3.5 py-2.5 text-xs">
