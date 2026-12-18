@@ -1,7 +1,10 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { saveDeviceEmployeeBillingAction } from "@/lib/actions/devices";
+import { useActionState, useState, useTransition } from "react";
+import {
+  saveDeviceEmployeeBillingAction,
+  quitarDeviceEmployeeBillingAction,
+} from "@/lib/actions/devices";
 import type { Device } from "@/lib/supabase/types";
 
 /**
@@ -18,8 +21,10 @@ export function DeviceEmployeeQrForm({ device }: { device: Device }) {
     undefined
   );
   const [pinVisible, setPinVisible] = useState(false);
+  const [quitando, startQuitar] = useTransition();
 
   const localListoParaEmpleado = Boolean(device.store_id && device.local_name);
+  const configurado = Boolean(device.empleado_pos_id && device.empleado_qr_data);
 
   return (
     <div className="rounded-2xl border border-line bg-surface p-6">
@@ -115,13 +120,27 @@ export function DeviceEmployeeQrForm({ device }: { device: Device }) {
           </p>
         )}
 
-        <button
-          type="submit"
-          disabled={pending || !localListoParaEmpleado}
-          className="w-full rounded-lg border border-line-soft bg-surface-2 py-3 text-sm font-semibold text-ink transition hover:opacity-90 disabled:opacity-60"
-        >
-          {pending ? "Aprovisionando…" : "Guardar QR oferta"}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            disabled={pending || !localListoParaEmpleado}
+            className="flex-1 rounded-lg border border-line-soft bg-surface-2 py-3 text-sm font-semibold text-ink transition hover:opacity-90 disabled:opacity-60"
+          >
+            {pending ? "Aprovisionando…" : "Guardar QR oferta"}
+          </button>
+          {configurado && (
+            <button
+              type="button"
+              disabled={quitando}
+              onClick={() =>
+                startQuitar(() => quitarDeviceEmployeeBillingAction(device.id))
+              }
+              className="rounded-lg border border-line-soft px-4 py-3 text-sm font-semibold text-ink-muted disabled:opacity-50"
+            >
+              {quitando ? "Quitando…" : "Quitar"}
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );

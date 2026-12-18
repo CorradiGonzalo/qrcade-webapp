@@ -298,6 +298,40 @@ export async function saveDeviceEmployeeBillingAction(
   return { ok: true };
 }
 
+// Borra el QR de empleado/oferta de una máquina (no borra la caja del
+// lado de Mercado Pago, que no tiene baja limpia por API — si se vuelve
+// a guardar más adelante, se reusa la misma vía cafe_mp_external_
+// reference_empleado, find-or-create). El QR principal y los botones de
+// fichas no se tocan.
+export async function quitarDeviceEmployeeBillingAction(deviceId: string) {
+  const { supabase, userId } = await ownedSupabase();
+
+  const { data: device } = await supabase
+    .from("devices")
+    .select("id")
+    .eq("id", deviceId)
+    .eq("owner_id", userId)
+    .single<Pick<Device, "id">>();
+  if (!device) throw new Error("No se encontró la máquina.");
+
+  const { error } = await supabase
+    .from("devices")
+    .update({
+      empleado_caja_name: null,
+      empleado_mp_monto_fijo: null,
+      empleado_pin: null,
+      empleado_store_id: null,
+      empleado_pos_id: null,
+      empleado_qr_data: null,
+      empleado_provisioned_at: null,
+    })
+    .eq("id", deviceId);
+  if (error) throw new Error(error.message);
+
+  revalidatePath(`/dashboard/maquinas/${deviceId}`);
+  revalidatePath(`/dashboard/maquinas/${deviceId}/cobro`);
+}
+
 // =====================================================================
 //    "BOTONES DE FICHAS" — hasta 3 QR de precio fijo, uno por botón,
 //          para el menú de la pantalla externa (ver migración 0022)
