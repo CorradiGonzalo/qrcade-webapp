@@ -143,8 +143,11 @@ export async function POST(request: Request) {
 
   // Primero probamos contra el QR PRINCIPAL (pos_id) — sin cambios. Si
   // no matchea ninguna placa por ahí, probamos contra el QR DE EMPLEADO
-  // (empleado_pos_id, ver migración 0015) antes de darnos por vencidos.
-  // El QR de empleado es siempre monto fijo (no hay combos para él).
+  // (empleado_pos_id, ver migración 0015), y por último contra alguno de
+  // los 3 "botones de fichas" de la pantalla externa de garra
+  // (boton1/2/3_pos_id, ver migración 0022) antes de darnos por
+  // vencidos. El QR de empleado y los botones son siempre monto fijo
+  // (no hay combos para ninguno de los dos).
   const { data: deviceCliente } = await admin
     .from("devices")
     .select("*")
@@ -154,6 +157,7 @@ export async function POST(request: Request) {
 
   let device: Device | null = deviceCliente ?? null;
   let esPagoDeEmpleado = false;
+  let slotBoton: 1 | 2 | 3 | null = null;
 
   if (!device) {
     const { data: deviceEmpleado } = await admin
@@ -169,8 +173,25 @@ export async function POST(request: Request) {
   }
 
   if (!device) {
+    const { data: deviceBoton } = await admin
+      .from("devices")
+      .select("*")
+      .eq("owner_id", profile.id)
+      .or(
+        `boton1_pos_id.eq.${orden.externalReference},boton2_pos_id.eq.${orden.externalReference},boton3_pos_id.eq.${orden.externalReference}`
+      )
+      .maybeSingle<Device>();
+    if (deviceBoton) {
+      device = deviceBoton;
+      if (deviceBoton.boton1_pos_id === orden.externalReference) slotBoton = 1;
+      else if (deviceBoton.boton2_pos_id === orden.externalReference) slotBoton = 2;
+      else slotBoton = 3;
+    }
+  }
+
+  if (!device) {
     console.warn(
-      "Webhook de MP: orden pagada sin placa que matchee pos_id/empleado_pos_id=" +
+      "Webhook de MP: orden pagada sin placa que matchee pos_id/empleado_pos_id/boton1-3_pos_id=" +
         orden.externalReference
     );
     await admin.from("mp_payments").insert({
@@ -185,7 +206,18 @@ export async function POST(request: Request) {
 
   let fichas = 0;
 
-  if (esPagoDeEmpleado) {
+  if (slotBoton) {
+    // Igual que el QR de empleado: la orden de este botón se crea
+    // siempre con su propio monto fijo, debería coincidir siempre —
+    // igual lo confirmamos antes de tirar. Acredita las fichas
+    // propias de ESE botón puntual (boton1_fichas, etc.), nunca las
+    // de otro.
+    const montoBoton = device[`boton${slotBoton}_monto`];
+    const fichasBoton = device[`boton${slotBoton}_fichas`];
+    if (montoBoton && orden.totalAmount === Number(montoBoton)) {
+      fichas = fichasBoton ?? 0;
+    }
+  } else if (esPagoDeEmpleado) {
     // La orden de empleado se crea siempre con empleado_mp_monto_fijo —
     // debería coincidir siempre, igual lo confirmamos antes de tirar.
     if (
@@ -219,7 +251,9 @@ export async function POST(request: Request) {
       admin,
       device.id,
       "dispense_payment",
-      esPagoDeEmpleado
+      slotBoton
+        ? `Pago acreditado de $${orden.totalAmount} (botón "${device[`boton${slotBoton}_nombre`] ?? slotBoton}") — tirando ${fichas} ficha(s).`
+        : esPagoDeEmpleado
         ? `Pago de EMPLEADO acreditado de $${orden.totalAmount} — tirando ${fichas} ficha(s).`
         : `Pago acreditado de $${orden.totalAmount} — tirando ${fichas} ficha(s).`
     );
@@ -233,7 +267,9 @@ export async function POST(request: Request) {
       .eq("id", device.id);
   } else {
     console.warn(
-      `Webhook de MP: pago de $${orden.totalAmount} en placa ${device.id} (${esPagoDeEmpleado ? "empleado" : "cliente"}) sin combo que coincida — no se acredita nada.`
+      `Webhook de MP: pago de $${orden.totalAmount} en placa ${device.id} (${
+        slotBoton ? `botón ${slotBoton}` : esPagoDeEmpleado ? "empleado" : "cliente"
+      }) sin combo que coincida — no se acredita nada.`
     );
   }
 
@@ -264,7 +300,23 @@ export async function POST(request: Request) {
   // queda igual que antes: el dueño re-guarda el precio a mano y
   // vuelve a andar — pero ahora eso va a hacer falta muchísimo menos
   // seguido.
-  if (esPagoDeEmpleado) {
+  if (slotBoton) {
+    // Mismo mecanismo que el QR de empleado, contra la caja propia de
+    // ESTE botón (boton{N}_pos_id) — nunca toca los otros 2 botones ni
+    // el QR principal.
+    const posIdBoton = device[`boton${slotBoton}_pos_id`];
+    const montoBoton = device[`boton${slotBoton}_monto`];
+    const nombreBoton = device[`boton${slotBoton}_nombre`];
+    if (posIdBoton && montoBoton) {
+      try {
+        await conReintentos(() =>
+          crearOrdenMontoFijo(mpToken, posIdBoton, nombreBoton ?? "NexoQR", Number(montoBoton))
+        );
+      } catch (err) {
+        console.error(`No se pudo re-armar la orden del botón ${slotBoton} tras el pago:`, err);
+      }
+    }
+  } else if (esPagoDeEmpleado) {
     if (device.empleado_mp_monto_fijo && device.empleado_pos_id) {
       try {
         await conReintentos(() =>

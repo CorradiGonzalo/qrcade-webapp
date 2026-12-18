@@ -417,21 +417,20 @@ void dibujarPantallaConfigPortal() {
 // partir de esta misma línea, y si el default queda tanto en el prototipo
 // autogenerado como en esta definición, C++ lo rechaza como "redefinido".
 // Por eso los dos únicos llamados sin forzar pasan explícitamente `false`.
+// NOTA (dic/2026, pedido explícito del dueño): esta placa ahora convive
+// con una SEGUNDA ESP32, sólo pantalla (ver firmware/
+// qrcade_garra_display_v1.0.0), que es la que muestra el QR/menú de
+// botones de verdad — la pantalla propia de ESTA placa queda apagada
+// (negro) a propósito, para no mostrar datos viejos/redundantes al
+// lado de la pantalla externa. ÚNICO cambio de este archivo: el switch
+// de abajo ya no llama a ninguna de las dibujarX()/mostrarX() de
+// pantalla — nada de relé, motor, WiFi, watchdog ni lógica de pago se
+// tocó. Si el día de mañana se quiere volver a usar la pantalla propia
+// (placa sin pantalla externa), alcanza con revertir este solo bloque.
 void actualizarPantalla(bool forzar) {
   if (currentState == previousState && !forzar) return;
 
-  switch (currentState) {
-    case SHOW_QR:             dibujarQR(cachedQrData); break;
-    case SHOW_IDLE:            dibujarPantallaEspera(); break;
-    case SHOW_PAID:            dibujarPantallaPagoOk(); break;
-    case SHOW_OFFLINE:         dibujarPantallaOffline(); break;
-    case SHOW_UNCLAIMED:       dibujarPantallaSinReclamar(); break;
-    case SHOW_UNCONFIGURED:    dibujarPantallaSinConfigurar(); break;
-    case SHOW_PAUSED:          dibujarPantallaPausada(); break;
-    case SHOW_REVOKED:         dibujarPantallaRevocada(); break;
-    case SHOW_CONFIG_PORTAL:   dibujarPantallaConfigPortal(); break;
-    case SHOW_BOOT:            dibujarPantallaBoot("Iniciando..."); break;
-  }
+  gfx->fillScreen(COLOR_NEGRO);
   previousState = currentState;
 }
 

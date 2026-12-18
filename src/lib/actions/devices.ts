@@ -299,6 +299,170 @@ export async function saveDeviceEmployeeBillingAction(
 }
 
 // =====================================================================
+//    "BOTONES DE FICHAS" — hasta 3 QR de precio fijo, uno por botón,
+//          para el menú de la pantalla externa (ver migración 0022)
+// =====================================================================
+// Mismo mecanismo que el "QR de empleado" (Store → Caja → Orden de
+// monto fijo de Mercado Pago), repetido en 3 "slots" fijos en vez de
+// 1 — NUNCA se crea un local nuevo, siempre se reusa el store_id que
+// ya tiene el QR principal de la placa. A diferencia del QR de
+// empleado, esto no está limitado a kind='cafetera': hoy sólo se
+// ofrece desde el panel para garra, pero la acción en sí no lo exige.
+export type SaveBotonFichaState = { error?: string; ok?: boolean } | undefined;
+
+type BotonSlot = 1 | 2 | 3;
+
+function columnasDelSlot(slot: BotonSlot) {
+  const p = `boton${slot}` as const;
+  return {
+    nombre: `${p}_nombre` as const,
+    fichas: `${p}_fichas` as const,
+    monto: `${p}_monto` as const,
+    posId: `${p}_pos_id` as const,
+    qrData: `${p}_qr_data` as const,
+    provisionedAt: `${p}_provisioned_at` as const,
+  };
+}
+
+export async function saveBotonFichaAction(
+  _prevState: SaveBotonFichaState,
+  formData: FormData
+): Promise<SaveBotonFichaState> {
+  const { supabase, userId } = await ownedSupabase();
+
+  const deviceId = String(formData.get("device_id") || "");
+  const slotRaw = Number(formData.get("slot") || 0);
+  const nombre = String(formData.get("nombre") || "").trim();
+  const fichasRaw = String(formData.get("fichas") || "").trim();
+  const montoRaw = String(formData.get("monto") || "").trim();
+  const fichas = fichasRaw ? Number(fichasRaw) : null;
+  const monto = montoRaw ? Number(montoRaw) : null;
+
+  if (!deviceId) return { error: "Falta la máquina." };
+  if (![1, 2, 3].includes(slotRaw)) return { error: "Botón inválido." };
+  const slot = slotRaw as BotonSlot;
+
+  if (!nombre) return { error: "Ponele un nombre a este botón (ej. \"1 ficha\")." };
+  if (fichas === null || !Number.isInteger(fichas) || fichas <= 0) {
+    return { error: "Las fichas tienen que ser un entero mayor a 0." };
+  }
+  if (monto === null || Number.isNaN(monto) || monto <= 0) {
+    return { error: "El monto tiene que ser mayor a 0." };
+  }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("mp_access_token, mp_user_id")
+    .eq("id", userId)
+    .single<Pick<Profile, "mp_access_token" | "mp_user_id">>();
+
+  if (!profile?.mp_access_token || !profile.mp_user_id) {
+    return {
+      error:
+        "Primero cargá el Access Token de tu cuenta de Mercado Pago (Mi cuenta).",
+    };
+  }
+
+  const { data: device } = await supabase
+    .from("devices")
+    .select("*")
+    .eq("id", deviceId)
+    .eq("owner_id", userId)
+    .single<Device>();
+
+  if (!device) return { error: "No se encontró la máquina." };
+
+  // Igual que el QR de empleado: siempre cuelga del mismo local que el
+  // QR principal — si éste todavía no tiene store_id, no hay de dónde
+  // partir.
+  if (!device.store_id) {
+    return {
+      error:
+        "Primero configurá y guardá el QR principal de esta máquina (local y caja) — los botones reusan ese mismo local.",
+    };
+  }
+
+  const token = profile.mp_access_token;
+  // Estable a partir del id de la placa + el slot, NUNCA del nombre —
+  // así renombrar un botón no crea una caja nueva en Mercado Pago (se
+  // sigue reusando/actualizando la misma vía find-or-create).
+  const externalIdBoton = externalIdBase(device.id) + "B" + slot;
+  const cols = columnasDelSlot(slot);
+
+  let qrData: string;
+  try {
+    qrData = await buscarOCrearCaja(token, device.store_id, externalIdBoton, nombre);
+    await crearOrdenMontoFijo(token, externalIdBoton, nombre, monto);
+
+    const { error } = await supabase
+      .from("devices")
+      .update({
+        [cols.nombre]: nombre,
+        [cols.fichas]: fichas,
+        [cols.monto]: monto,
+        [cols.posId]: externalIdBoton,
+        [cols.qrData]: qrData,
+        [cols.provisionedAt]: new Date().toISOString(),
+      })
+      .eq("id", deviceId);
+
+    if (error) {
+      return {
+        error:
+          "Se aprovisionó en Mercado Pago pero no se pudo guardar. Probá de nuevo.",
+      };
+    }
+  } catch (err) {
+    const msg =
+      err instanceof MercadoPagoError
+        ? err.message
+        : "Error inesperado hablando con Mercado Pago.";
+    return { error: msg };
+  }
+
+  revalidatePath(`/dashboard/maquinas/${deviceId}`);
+  revalidatePath(`/dashboard/maquinas/${deviceId}/cobro`);
+  return { ok: true };
+}
+
+/**
+ * Deja de usar un botón (el menú de la pantalla externa deja de
+ * mostrarlo). A propósito NO borra la caja del lado de Mercado Pago
+ * (la API no ofrece un delete prolijo para esto) — sólo limpia las
+ * columnas de este slot. Si más adelante se reconfigura el mismo
+ * slot, `saveBotonFichaAction` reusa la MISMA caja (mismo
+ * externalIdBoton, determinístico por id+slot).
+ */
+export async function quitarBotonFichaAction(deviceId: string, slot: BotonSlot) {
+  const { supabase, userId } = await ownedSupabase();
+
+  const { data: device } = await supabase
+    .from("devices")
+    .select("id")
+    .eq("id", deviceId)
+    .eq("owner_id", userId)
+    .single<Pick<Device, "id">>();
+  if (!device) throw new Error("No se encontró la máquina.");
+
+  const cols = columnasDelSlot(slot);
+  const { error } = await supabase
+    .from("devices")
+    .update({
+      [cols.nombre]: null,
+      [cols.fichas]: null,
+      [cols.monto]: null,
+      [cols.posId]: null,
+      [cols.qrData]: null,
+      [cols.provisionedAt]: null,
+    })
+    .eq("id", deviceId);
+  if (error) throw new Error(error.message);
+
+  revalidatePath(`/dashboard/maquinas/${deviceId}`);
+  revalidatePath(`/dashboard/maquinas/${deviceId}/cobro`);
+}
+
+// =====================================================================
 //           CONFIG OPERATIVA DE CAFETERA (kind='cafetera')
 // =====================================================================
 export type SaveCafeteraConfigState = { error?: string; ok?: boolean } | undefined;
@@ -548,15 +712,16 @@ export async function generateDisplayPairingCodeAction(deviceId: string) {
 
   const { data: device } = await supabase
     .from("devices")
-    .select("id, kind")
+    .select("id")
     .eq("id", deviceId)
     .eq("owner_id", userId)
-    .single<Pick<Device, "id" | "kind">>();
+    .single<Pick<Device, "id">>();
 
   if (!device) throw new Error("No se encontró la máquina.");
-  if (device.kind !== "cafetera") {
-    throw new Error("El código de pantalla sólo existe para cafeteras.");
-  }
+  // Hasta la migración 0022 esto era sólo para cafetera (segunda ESP32
+  // sin relé para mostrar el QR principal/de empleado) — ahora también
+  // lo usa garra, para la pantalla con el menú de "botones de fichas".
+  // Mismo código, mismo endpoint de sólo lectura para las dos.
 
   // Reintenta unas pocas veces por si el código al azar choca con uno
   // ya existente (la columna es unique) — con 8 caracteres de un

@@ -30,7 +30,7 @@ export async function GET(
   const { data: device } = await admin
     .from("devices")
     .select(
-      "qr_data, is_paused, mode, mp_monto_fijo, empleado_pin, empleado_qr_data, empleado_mp_monto_fijo, last_payment_at, is_cleaning, display_logo_cliente_url, display_logo_cliente_version"
+      "qr_data, is_paused, mode, mp_monto_fijo, empleado_pin, empleado_qr_data, empleado_mp_monto_fijo, last_payment_at, is_cleaning, display_logo_cliente_url, display_logo_cliente_version, boton1_nombre, boton1_fichas, boton1_monto, boton1_qr_data, boton2_nombre, boton2_fichas, boton2_monto, boton2_qr_data, boton3_nombre, boton3_fichas, boton3_monto, boton3_qr_data"
     )
     .eq("display_pairing_code", code)
     .single<
@@ -47,6 +47,18 @@ export async function GET(
         | "is_cleaning"
         | "display_logo_cliente_url"
         | "display_logo_cliente_version"
+        | "boton1_nombre"
+        | "boton1_fichas"
+        | "boton1_monto"
+        | "boton1_qr_data"
+        | "boton2_nombre"
+        | "boton2_fichas"
+        | "boton2_monto"
+        | "boton2_qr_data"
+        | "boton3_nombre"
+        | "boton3_fichas"
+        | "boton3_monto"
+        | "boton3_qr_data"
       >
     >();
 
@@ -114,5 +126,25 @@ export async function GET(
     logo_nexo_version: logoNexoVersionRaw
       ? Math.floor(Number(logoNexoVersionRaw) / 1000)
       : null,
+    // "Botones de fichas" — ver migración 0022. Hasta 3, cada uno con su
+    // propio QR de monto fijo. Un botón sin nombre/monto configurado
+    // directamente no entra en el array (la pantalla externa de garra
+    // arma el menú con los que vengan, 0 a 3). No tiene nada que ver con
+    // el QR de empleado de arriba — son mecanismos independientes, una
+    // máquina en teoría podría tener ambos, aunque hoy sólo se ofrecen
+    // desde el panel para kinds distintos (empleado: cafetera, botones:
+    // garra).
+    botones: [
+      { n: device.boton1_nombre, f: device.boton1_fichas, m: device.boton1_monto, q: device.boton1_qr_data },
+      { n: device.boton2_nombre, f: device.boton2_fichas, m: device.boton2_monto, q: device.boton2_qr_data },
+      { n: device.boton3_nombre, f: device.boton3_fichas, m: device.boton3_monto, q: device.boton3_qr_data },
+    ]
+      .filter((b) => b.n && b.m && b.q)
+      .map((b) => ({
+        nombre: b.n,
+        fichas: b.f,
+        monto: b.m,
+        qr_data: b.q,
+      })),
   });
 }

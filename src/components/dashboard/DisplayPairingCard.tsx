@@ -5,12 +5,13 @@ import { generateDisplayPairingCodeAction } from "@/lib/actions/devices";
 import type { Device } from "@/lib/supabase/types";
 
 /**
- * Sólo para cafeteras que usan una SEGUNDA ESP32 (sin relé) para
- * mostrar el QR — caso puntual de las primeras máquinas, armadas con
- * una placa soldada sin pantalla (ver migración 0014). No tiene nada
- * que ver con el firmware que cobra: esto sólo genera un código para
- * que esa otra placa pueda pedir el QR vigente sin ser tratada como
- * una máquina nueva.
+ * Para una SEGUNDA ESP32 (sin relé, sólo pantalla) que muestra el QR
+ * de esta máquina — ver migración 0014. En cafetera es el QR
+ * principal/de empleado; en garra es el menú de "botones de fichas"
+ * (ver migración 0022 y DeviceFichaBotonesForm). No tiene nada que ver
+ * con el firmware que cobra/dispensa: esto sólo genera un código para
+ * que esa otra placa pueda pedir lo vigente sin ser tratada como una
+ * máquina nueva.
  */
 export function DisplayPairingCard({ device }: { device: Device }) {
   const [pending, startTransition] = useTransition();
@@ -46,10 +47,10 @@ export function DisplayPairingCard({ device }: { device: Device }) {
     <div className="mt-4 rounded-2xl border border-line bg-surface p-5">
       <div className="mb-1.5 text-sm font-bold">Pantalla externa (opcional)</div>
       <p className="mb-4 text-xs text-ink-muted">
-        Sólo si esta cafetera usa una ESP32 separada únicamente para
+        Sólo si esta máquina usa una ESP32 separada únicamente para
         mostrar el QR (sin relé). Cargá este código en el portal WiFi de
         esa placa — no sirve para nada más, no reemplaza al código de
-        vinculación de la placa que cobra.
+        vinculación de la placa que cobra/dispensa.
       </p>
 
       {code ? (

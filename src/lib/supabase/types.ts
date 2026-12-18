@@ -94,6 +94,27 @@ export interface Device {
   // tabla — ver app_settings (logo_nexo_url / logo_nexo_version).
   display_logo_cliente_url: string | null;
   display_logo_cliente_version: number | null;
+  // "Botones de fichas" de la pantalla externa — ver migración 0022.
+  // Fijo en 3 (pedido explícito), cada uno con su propio QR de monto
+  // fijo. null en *_monto = ese botón todavía no está configurado.
+  boton1_nombre: string | null;
+  boton1_fichas: number | null;
+  boton1_monto: number | null;
+  boton1_pos_id: string | null;
+  boton1_qr_data: string | null;
+  boton1_provisioned_at: string | null;
+  boton2_nombre: string | null;
+  boton2_fichas: number | null;
+  boton2_monto: number | null;
+  boton2_pos_id: string | null;
+  boton2_qr_data: string | null;
+  boton2_provisioned_at: string | null;
+  boton3_nombre: string | null;
+  boton3_fichas: number | null;
+  boton3_monto: number | null;
+  boton3_pos_id: string | null;
+  boton3_qr_data: string | null;
+  boton3_provisioned_at: string | null;
   created_at: string;
   claimed_at: string | null;
   revoked_at: string | null;

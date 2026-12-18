@@ -404,7 +404,11 @@ export default async function DeviceDetailPage(
             </div>
           )}
 
-          {esCafetera && <DisplayPairingCard device={device} />}
+          {/* Pantalla externa — hasta la migración 0022 era sólo para
+              cafetera (QR principal/de empleado); ahora también la usa
+              garra (menú de "botones de fichas", ver
+              DeviceFichaBotonesForm en /cobro). */}
+          <DisplayPairingCard device={device} />
 
           {esCafetera && (
             <div className="mt-4">
