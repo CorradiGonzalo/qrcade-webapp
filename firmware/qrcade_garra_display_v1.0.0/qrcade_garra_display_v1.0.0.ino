@@ -15,17 +15,22 @@
   RUTA_LOGO_CLIENTE no existen acá, sólo LOGO2.BIN/RUTA_LOGO_NEXO).
   Mismos pines de SD que cafetera (CS=10 SCK=12 MOSI=11 MISO=13, mismo
   periférico HSPI para no competir con el QSPI de la pantalla — ver v2.1.1
-  de cafetera). Un solo uso: splash a pantalla completa al bootear
-  (mostrarLogoPantallaCompleta), antes de conectar WiFi — igual que
-  cafetera. Se probó TAMBIÉN como badge chico (esquina del menú/pantallas
-  de estado) reduciendo LOGO2.BIN al vuelo, pero quedó feo — un logo
-  detallado se vuelve ilegible a ~44px, y el archivo tiene fondo blanco
-  (pensado para la pantalla CLARA de cafetera), que desentona acá. El
-  badge chico quedó SIEMPRE vectorial (dibujarLogoNexoQR, sin cambios vs.
-  v1.0.0). Si la SD no está, no hay logo subido todavía, o falla la
-  descarga: el splash cae solo al vectorial de dibujarPantallaBoot() de
-  siempre — nunca bloquea ni rompe nada de lo que ya andaba (menú, QR,
-  touch, watchdog, pago acreditado).
+  de cafetera). Dos usos, pedidos los dos por el dueño:
+    1. Splash a pantalla completa al bootear (mostrarLogoPantallaCompleta),
+       antes de conectar WiFi — igual que cafetera.
+    2. Badge chico en la esquina del menú y en la pantalla de boot/estados
+       (dibujarLogoMarca -> dibujarLogoEscaladoPromediado): el primer
+       intento (nearest-neighbor, un píxel salteado al azar por celda)
+       quedaba ilegible a ~44px. Este SÍ promedia TODO el bloque de
+       píxeles de origen que cae en cada celda del badge (area-average,
+       una sola pasada secuencial por el archivo, sin seeks) y además
+       reemplaza el fondo blanco del .BIN (pensado para la pantalla CLARA
+       de cafetera) por el oscuro del tema de garra, para que se vea como
+       si tuviera transparencia.
+  Si la SD no está, no hay logo subido todavía, o falla la lectura: tanto
+  el splash como el badge caen solos al vectorial de siempre
+  (dibujarPantallaBoot() / dibujarLogoNexoQR()) — nunca bloquea ni rompe
+  nada de lo que ya andaba (menú, QR, touch, watchdog, pago acreditado).
   ============================================================================
   QUÉ ES ESTO (pedido explícito del dueño, dic/2026):
   Hasta ahora una garra (peluchera) mostraba todo en la pantalla de SU
@@ -641,14 +646,101 @@ bool dibujarImagenDesdeSD(const char *ruta, int w, int h) {
   return true;
 }
 
-// NOTA v1.1.0: se probó un badge chico con el logo real (reducido al
-// vuelo desde LOGO2.BIN) y quedó feo — un logo detallado se vuelve
-// ilegible a ~44px por nearest-neighbor, y el archivo tiene fondo blanco
-// (pensado para la pantalla clara de cafetera), que desentona en este
-// tema oscuro. Se sacó esa idea: el badge chico queda SIEMPRE vectorial
-// (dibujarLogoNexoQR, abajo de dibujarLogoNexoQR mismo) y el logo real
-// descargado sólo se usa para el splash grande de arranque, donde sí se
-// aprecia bien (ver mostrarLogoPantallaCompleta).
+/** Badge chico CON el logo real: a diferencia del primer intento
+ * (nearest-neighbor, feo — un píxel al azar por celda), acá se promedia
+ * TODO el bloque de píxeles de origen que cae en cada celda del badge
+ * (area-average, una sola pasada secuencial por el archivo, sin
+ * seeks — mismo costo de lectura que mostrarLogoPantallaCompleta) y
+ * además reemplaza el fondo blanco del .BIN (pensado para la pantalla
+ * clara de cafetera) por `colorFondo` (el oscuro del tema de garra), así
+ * se ve como si el logo tuviera transparencia. Devuelve false si la SD
+ * no está, falta el archivo, o el tamaño no es el esperado — el llamador
+ * cae al vector de siempre. */
+void volcarFilaBadge(int x, int y, int size, int filaDestino, uint16_t colorFondo,
+                      uint32_t *accR, uint32_t *accG, uint32_t *accB, uint16_t *cuenta) {
+  for (int bx = 0; bx < size; bx++) {
+    if (cuenta[bx] == 0) continue;
+    uint8_t r8 = (uint8_t)(accR[bx] / cuenta[bx]);
+    uint8_t g8 = (uint8_t)(accG[bx] / cuenta[bx]);
+    uint8_t b8 = (uint8_t)(accB[bx] / cuenta[bx]);
+    uint16_t pixel;
+    if (r8 > 235 && g8 > 235 && b8 > 235) {
+      pixel = colorFondo; // "transparenta" el fondo blanco del .BIN
+    } else {
+      pixel = ((r8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (b8 >> 3);
+    }
+    gfx->drawPixel(x + bx, y + filaDestino, pixel);
+  }
+  for (int bx = 0; bx < size; bx++) {
+    accR[bx] = 0; accG[bx] = 0; accB[bx] = 0; cuenta[bx] = 0;
+  }
+}
+
+bool dibujarLogoEscaladoPromediado(const char *ruta, int x, int y, int size, uint16_t colorFondo) {
+  const size_t esperado = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2;
+  File f = SD.open(ruta, FILE_READ);
+  if (!f) return false;
+  if ((size_t)f.size() != esperado) {
+    f.close();
+    return false;
+  }
+
+  // Acumuladores por columna de destino, para la banda de filas de
+  // origen que cae en la fila de destino actual.
+  if (size > 64) size = 64; // badges de esta pantalla siempre son mucho mas chicos, es sólo un límite de seguridad
+  uint32_t accR[64] = {0}, accG[64] = {0}, accB[64] = {0};
+  uint16_t cuenta[64] = {0};
+
+  uint8_t filaBytes[SCREEN_WIDTH * 2];
+  int filaDestinoActual = 0;
+
+  for (int srcY = 0; srcY < SCREEN_HEIGHT; srcY++) {
+    size_t leidos = f.read(filaBytes, sizeof(filaBytes));
+    if (leidos != sizeof(filaBytes)) {
+      f.close();
+      return false;
+    }
+
+    int filaDestino = srcY * size / SCREEN_HEIGHT;
+    if (filaDestino != filaDestinoActual) {
+      volcarFilaBadge(x, y, size, filaDestinoActual, colorFondo, accR, accG, accB, cuenta);
+      filaDestinoActual = filaDestino;
+    }
+
+    for (int srcX = 0; srcX < SCREEN_WIDTH; srcX++) {
+      uint16_t pixelOrigen = ((uint16_t)filaBytes[srcX * 2] << 8) | filaBytes[srcX * 2 + 1];
+      uint8_t r5 = (pixelOrigen >> 11) & 0x1F;
+      uint8_t g6 = (pixelOrigen >> 5) & 0x3F;
+      uint8_t b5 = pixelOrigen & 0x1F;
+      uint8_t r8 = (r5 << 3) | (r5 >> 2);
+      uint8_t g8 = (g6 << 2) | (g6 >> 4);
+      uint8_t b8 = (b5 << 3) | (b5 >> 2);
+
+      int destCol = srcX * size / SCREEN_WIDTH;
+      accR[destCol] += r8;
+      accG[destCol] += g8;
+      accB[destCol] += b8;
+      cuenta[destCol]++;
+    }
+
+    if ((srcY & 0x1F) == 0) esp_task_wdt_reset();
+  }
+  volcarFilaBadge(x, y, size, filaDestinoActual, colorFondo, accR, accG, accB, cuenta); // última banda
+
+  f.close();
+  return true;
+}
+
+/** Badge de marca: usa el logo real (promediado + fondo transparentado)
+ * si está disponible; si no (sin SD, sin logo subido todavía, o falló la
+ * lectura), cae sola al ícono vectorial de siempre — nunca deja el
+ * espacio vacío. */
+void dibujarLogoMarca(int x, int y, int size, uint16_t colorRespaldo, uint16_t colorFondo) {
+  if (sdDisponible && dibujarLogoEscaladoPromediado(RUTA_LOGO_NEXO, x, y, size, colorFondo)) {
+    return;
+  }
+  dibujarLogoNexoQR(x, y, size, colorRespaldo);
+}
 
 /** Splash a pantalla completa con el logo real, para el arranque — misma
  * idea que mostrarLogoPantallaCompleta() de cafetera. Devuelve false si no
@@ -777,12 +869,7 @@ void dibujarPantallaMenu() {
 
   const int badgeSize = 44;
   const int badgeX = 24, badgeY = 26;
-  // Badge chico: SIEMPRE vectorial (ver nota de v1.1.0 al principio del
-  // archivo) — achicar LOGO2.BIN a este tamaño queda ilegible, y encima
-  // el archivo está pensado con fondo blanco para la pantalla clara de
-  // cafetera, no para este tema oscuro. El logo real sólo se usa para el
-  // splash grande de arranque (mostrarLogoPantallaCompleta).
-  dibujarLogoNexoQR(badgeX, badgeY, badgeSize, COLOR_INK);
+  dibujarLogoMarca(badgeX, badgeY, badgeSize, COLOR_INK, COLOR_SIDEBAR);
   textoEn("NexoQR", badgeX + badgeSize + 12, badgeY + 14, COLOR_INK, 2);
   centrarTexto("Elegi cuantas fichas queres", 96, COLOR_INK_MUTED, 1);
 
@@ -901,7 +988,7 @@ void manejarToque(int x, int y) {
 void dibujarPantallaBoot(const String &msg) {
   gfx->fillScreen(COLOR_SIDEBAR);
   const int iconSize = 56;
-  dibujarLogoNexoQR(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK); // badge chico, vectorial siempre (ver nota en dibujarPantallaMenu)
+  dibujarLogoMarca(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK, COLOR_SIDEBAR);
   centrarTexto("NexoQR", SCREEN_HEIGHT / 2 - 6, COLOR_INK, 3);
   centrarTexto(msg, SCREEN_HEIGHT / 2 + 30, COLOR_INK_MUTED, 1);
   gfx->flush();
