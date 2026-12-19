@@ -15,19 +15,17 @@
   RUTA_LOGO_CLIENTE no existen acá, sólo LOGO2.BIN/RUTA_LOGO_NEXO).
   Mismos pines de SD que cafetera (CS=10 SCK=12 MOSI=11 MISO=13, mismo
   periférico HSPI para no competir con el QSPI de la pantalla — ver v2.1.1
-  de cafetera). Dos usos, pedidos los dos por el dueño:
-    1. Splash a pantalla completa al bootear (mostrarLogoPantallaCompleta),
-       antes de conectar WiFi — igual que cafetera.
-    2. Badge chico en la esquina del menú y en la pantalla de boot/estados
-       (dibujarLogoMarca): a diferencia de cafetera (que para el badge usa
-       un ICONO.BIN aparte, puesto a mano, y nunca lo actualiza solo), acá
-       se pidió que el badge TAMBIÉN sea el logo real y se actualice solo
-       — como no hay un ICONO.BIN de verdad, dibujarImagenDesdeSDEscalada()
-       reduce LOGO2.BIN al vuelo (nearest-neighbor, sin buffer extra) al
-       tamaño del badge. Si la SD no está, no hay logo subido todavía, o
-       falla la descarga: cae sola al ícono vectorial de siempre
-       (dibujarLogoNexoQR) — nunca bloquea ni rompe nada de lo que ya
-       andaba (menú, QR, touch, watchdog, pago acreditado).
+  de cafetera). Un solo uso: splash a pantalla completa al bootear
+  (mostrarLogoPantallaCompleta), antes de conectar WiFi — igual que
+  cafetera. Se probó TAMBIÉN como badge chico (esquina del menú/pantallas
+  de estado) reduciendo LOGO2.BIN al vuelo, pero quedó feo — un logo
+  detallado se vuelve ilegible a ~44px, y el archivo tiene fondo blanco
+  (pensado para la pantalla CLARA de cafetera), que desentona acá. El
+  badge chico quedó SIEMPRE vectorial (dibujarLogoNexoQR, sin cambios vs.
+  v1.0.0). Si la SD no está, no hay logo subido todavía, o falla la
+  descarga: el splash cae solo al vectorial de dibujarPantallaBoot() de
+  siempre — nunca bloquea ni rompe nada de lo que ya andaba (menú, QR,
+  touch, watchdog, pago acreditado).
   ============================================================================
   QUÉ ES ESTO (pedido explícito del dueño, dic/2026):
   Hasta ahora una garra (peluchera) mostraba todo en la pantalla de SU
@@ -643,50 +641,14 @@ bool dibujarImagenDesdeSD(const char *ruta, int w, int h) {
   return true;
 }
 
-/** Badge chico: reduce LOGO2.BIN (320x480) al tamaño pedido (size x size)
- * al vuelo por nearest-neighbor, leyendo sólo los píxeles que hacen falta
- * (un seek+read de 2 bytes por píxel del badge — para un badge de ~50px
- * son ~2500 lecturas chicas, nada para la SD, y esto sólo se dibuja en un
- * cambio de pantalla, no en cada vuelta del loop). Sin buffer de fila
- * completo: no hace falta, el badge es chico y no se recorre en orden de
- * fila-de-origen. Devuelve false si la SD no está, falta el archivo, o el
- * tamaño no es el esperado — el llamador cae al vector de siempre. */
-bool dibujarImagenDesdeSDEscalada(const char *ruta, int x, int y, int size) {
-  const size_t esperado = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2;
-  File f = SD.open(ruta, FILE_READ);
-  if (!f) return false;
-  if ((size_t)f.size() != esperado) {
-    f.close();
-    return false;
-  }
-
-  for (int by = 0; by < size; by++) {
-    int srcY = (int)((long)by * SCREEN_HEIGHT / size);
-    for (int bx = 0; bx < size; bx++) {
-      int srcX = (int)((long)bx * SCREEN_WIDTH / size);
-      size_t offset = ((size_t)srcY * SCREEN_WIDTH + srcX) * 2;
-      if (!f.seek(offset)) { f.close(); return false; }
-      uint8_t par[2];
-      if (f.read(par, 2) != 2) { f.close(); return false; }
-      uint16_t pixel = ((uint16_t)par[0] << 8) | par[1];
-      gfx->drawPixel(x + bx, y + by, pixel);
-    }
-    if ((by & 0x7) == 0) esp_task_wdt_reset();
-  }
-
-  f.close();
-  return true;
-}
-
-/** Badge de marca: usa el logo real descargado si está disponible: si no
- * (sin SD, sin logo subido todavía, o falló la lectura), cae sola al
- * ícono vectorial de siempre — nunca deja el espacio vacío. */
-void dibujarLogoMarca(int x, int y, int size, uint16_t colorRespaldo) {
-  if (sdDisponible && dibujarImagenDesdeSDEscalada(RUTA_LOGO_NEXO, x, y, size)) {
-    return;
-  }
-  dibujarLogoNexoQR(x, y, size, colorRespaldo);
-}
+// NOTA v1.1.0: se probó un badge chico con el logo real (reducido al
+// vuelo desde LOGO2.BIN) y quedó feo — un logo detallado se vuelve
+// ilegible a ~44px por nearest-neighbor, y el archivo tiene fondo blanco
+// (pensado para la pantalla clara de cafetera), que desentona en este
+// tema oscuro. Se sacó esa idea: el badge chico queda SIEMPRE vectorial
+// (dibujarLogoNexoQR, abajo de dibujarLogoNexoQR mismo) y el logo real
+// descargado sólo se usa para el splash grande de arranque, donde sí se
+// aprecia bien (ver mostrarLogoPantallaCompleta).
 
 /** Splash a pantalla completa con el logo real, para el arranque — misma
  * idea que mostrarLogoPantallaCompleta() de cafetera. Devuelve false si no
@@ -815,7 +777,12 @@ void dibujarPantallaMenu() {
 
   const int badgeSize = 44;
   const int badgeX = 24, badgeY = 26;
-  dibujarLogoMarca(badgeX, badgeY, badgeSize, COLOR_INK);
+  // Badge chico: SIEMPRE vectorial (ver nota de v1.1.0 al principio del
+  // archivo) — achicar LOGO2.BIN a este tamaño queda ilegible, y encima
+  // el archivo está pensado con fondo blanco para la pantalla clara de
+  // cafetera, no para este tema oscuro. El logo real sólo se usa para el
+  // splash grande de arranque (mostrarLogoPantallaCompleta).
+  dibujarLogoNexoQR(badgeX, badgeY, badgeSize, COLOR_INK);
   textoEn("NexoQR", badgeX + badgeSize + 12, badgeY + 14, COLOR_INK, 2);
   centrarTexto("Elegi cuantas fichas queres", 96, COLOR_INK_MUTED, 1);
 
@@ -934,7 +901,7 @@ void manejarToque(int x, int y) {
 void dibujarPantallaBoot(const String &msg) {
   gfx->fillScreen(COLOR_SIDEBAR);
   const int iconSize = 56;
-  dibujarLogoMarca(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK);
+  dibujarLogoNexoQR(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK); // badge chico, vectorial siempre (ver nota en dibujarPantallaMenu)
   centrarTexto("NexoQR", SCREEN_HEIGHT / 2 - 6, COLOR_INK, 3);
   centrarTexto(msg, SCREEN_HEIGHT / 2 + 30, COLOR_INK_MUTED, 1);
   gfx->flush();
