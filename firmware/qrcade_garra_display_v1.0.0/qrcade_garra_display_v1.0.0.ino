@@ -1,9 +1,33 @@
 /*
   ============================================================================
-  NexoQR — Firmware "display" v1.0.0 (pantalla externa táctil para garra)
+  NexoQR — Firmware "display" v1.1.0 (pantalla externa táctil para garra)
   Placa: Guition JC3248W535 — ESP32-S3, pantalla IPS 3.5" 320x480,
   controlador AXS15231B por bus QSPI (MISMA placa que ya usamos para la
   pantalla externa de cafetera, ver qrcade_cafetera_display_v2.5.1).
+  ============================================================================
+  NOVEDAD v1.1.0 (logo de Nexo, subido desde /admin/firmware — pedido
+  explícito del dueño, dic/2026):
+  La v1.0.0 decía explícitamente "no usa microSD/slideshow de logos" — eso
+  cambia acá. Se porta el MISMO mecanismo que ya usa cafetera desde v2.5.0
+  (ver qrcade_cafetera_display_v2.5.1), pero sólo para el logo NexoQR
+  global (logo_nexo_url/version en api/display/[code]/qr) — garra no tiene
+  "logo del cliente" por máquina, así que NO se portó esa mitad (LOGO1.BIN/
+  RUTA_LOGO_CLIENTE no existen acá, sólo LOGO2.BIN/RUTA_LOGO_NEXO).
+  Mismos pines de SD que cafetera (CS=10 SCK=12 MOSI=11 MISO=13, mismo
+  periférico HSPI para no competir con el QSPI de la pantalla — ver v2.1.1
+  de cafetera). Dos usos, pedidos los dos por el dueño:
+    1. Splash a pantalla completa al bootear (mostrarLogoPantallaCompleta),
+       antes de conectar WiFi — igual que cafetera.
+    2. Badge chico en la esquina del menú y en la pantalla de boot/estados
+       (dibujarLogoMarca): a diferencia de cafetera (que para el badge usa
+       un ICONO.BIN aparte, puesto a mano, y nunca lo actualiza solo), acá
+       se pidió que el badge TAMBIÉN sea el logo real y se actualice solo
+       — como no hay un ICONO.BIN de verdad, dibujarImagenDesdeSDEscalada()
+       reduce LOGO2.BIN al vuelo (nearest-neighbor, sin buffer extra) al
+       tamaño del badge. Si la SD no está, no hay logo subido todavía, o
+       falla la descarga: cae sola al ícono vectorial de siempre
+       (dibujarLogoNexoQR) — nunca bloquea ni rompe nada de lo que ya
+       andaba (menú, QR, touch, watchdog, pago acreditado).
   ============================================================================
   QUÉ ES ESTO (pedido explícito del dueño, dic/2026):
   Hasta ahora una garra (peluchera) mostraba todo en la pantalla de SU
@@ -23,9 +47,11 @@
       su propio precio. Tocás un botón y aparece el QR de ESE precio.
 
   A diferencia de cafetera, esta pantalla NO tiene QR de empleado (no
-  aplica acá) y NO usa microSD/slideshow de logos — el isotipo NexoQR se
-  dibuja a mano (vectorial, dibujarLogoNexoQR), así que no hace falta
-  provisionar una SD por unidad. Todo lo demás (WiFiManager, código de
+  aplica acá). Desde v1.1.0 SÍ usa microSD para el logo de Nexo (ver
+  arriba) — si no hay SD o todavía no se subió ningún logo, sigue cayendo
+  al isotipo vectorial de siempre (dibujarLogoNexoQR), así que una unidad
+  sin SD sigue funcionando exactamente igual que en v1.0.0. Todo lo demás
+  (WiFiManager, código de
   emparejamiento, touch I2C, motor de dibujo de QR, watchdog, aviso
   automático de "pago acreditado") es EXACTAMENTE el mismo mecanismo
   comprobado que ya usa la pantalla de cafetera — sólo se adaptó la
@@ -70,6 +96,9 @@
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <SPI.h>
+#include <SD.h>
+#include <HTTPClient.h> // sólo para descargarLogoASD() — el resto de las llamadas al backend sigue usando el socket TLS crudo de consultarQR(), sin tocarlo
 #include <Wire.h>
 #include <Arduino_GFX_Library.h>
 #include <esp_task_wdt.h>
@@ -82,7 +111,7 @@ static const char *BACKEND_HOST = "qrcade.dev";
 static const uint16_t BACKEND_PORT = 443;
 // Se completa en tiempo de ejecución con "/api/display/" + codigo + "/qr".
 
-static const char *FIRMWARE_VERSION = "garra_display-1.0.0";
+static const char *FIRMWARE_VERSION = "garra_display-1.1.0";
 
 // ============================================================================
 //                CONFIG DE HARDWARE — pantalla QSPI (JC3248W535)
@@ -100,6 +129,18 @@ static const char *FIRMWARE_VERSION = "garra_display-1.0.0";
 
 static const int CONFIG_BUTTON_PIN = 0;
 static const unsigned long CONFIG_BUTTON_HOLD_MS = 2000;
+
+// ============================================================================
+//     CONFIG DE HARDWARE — microSD (logo de Nexo), NUEVO v1.1.0
+// ============================================================================
+// Mismos pines/periférico que cafetera (ver v2.1.1 de esa placa): HSPI,
+// aparte del QSPI que usa la pantalla, para que no compitan por el mismo
+// bus (eso corrompía los colores de la pantalla al leer la SD).
+#define SD_CS   10
+#define SD_SCK  12
+#define SD_MOSI 11
+#define SD_MISO 13
+SPIClass sdSPI(HSPI);
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCK, LCD_D0, LCD_D1, LCD_D2, LCD_D3);
 Arduino_GFX *panel = new Arduino_AXS15231B(bus, GFX_NOT_DEFINED /* reset */, 0 /* rotation */, false /* ips */, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -402,6 +443,263 @@ void dibujarLogoNexoQR(int x, int y, int size, uint16_t color) {
 }
 
 // ============================================================================
+//   microSD — logo de Nexo, NUEVO v1.1.0 (mismo mecanismo que cafetera
+//   v2.5.0+, ver qrcade_cafetera_display_v2.5.1, pero sólo para este UN
+//   logo global — garra no tiene "logo del cliente" por máquina)
+// ============================================================================
+bool sdDisponible = false;
+static const char *RUTA_LOGO_NEXO = "/LOGO2.BIN"; // 320x480 RGB565 crudo, mismo formato/endpoint que cafetera
+long logoNexoVersionCache = 0;
+
+bool inicializarSD() {
+  sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+
+  if (SD.begin(SD_CS, sdSPI)) {
+    logLine(">> microSD detectada OK.");
+    return true;
+  }
+
+  // Reintento a una frecuencia más baja — con tarjetas/cableado marginales
+  // a veces falla al default (~4MHz) pero anda bien más lento.
+  SD.end();
+  delay(50);
+  if (SD.begin(SD_CS, sdSPI, 1000000)) {
+    logLine(">> microSD detectada OK a 1MHz.");
+    return true;
+  }
+
+  logLine("!! No se detecto tarjeta microSD (probado a velocidad normal y a 1MHz). " +
+          String("Si no hay SD, esta pantalla sigue funcionando igual que v1.0.0 ") +
+          "(logo vectorial de siempre).");
+  return false;
+}
+
+long leerVersionDesdeSD(const char *ruta) {
+  if (!SD.exists(ruta)) return 0;
+  File f = SD.open(ruta, FILE_READ);
+  if (!f) return 0;
+  String s = f.readString();
+  f.close();
+  return s.toInt();
+}
+
+void guardarVersionEnSD(const char *ruta, long version) {
+  File f = SD.open(ruta, FILE_WRITE);
+  if (!f) {
+    logLine("!! logo: no se pudo guardar la version en " + String(ruta));
+    return;
+  }
+  f.print(version);
+  f.close();
+}
+
+/** Descarga un .BIN (320x480 RGB565 crudo) desde `url` y lo guarda en
+ * `rutaSD` — idéntico a descargarLogoASD() de cafetera: escribe primero a
+ * un temporal y sólo reemplaza el archivo final si la descarga terminó
+ * completa y con el tamaño exacto esperado, así una descarga cortada a
+ * mitad de camino nunca deja el logo actual roto. */
+bool descargarLogoASD(const char *url, const char *rutaSD) {
+  if (url == nullptr || strlen(url) == 0) return false;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(15000);
+
+  if (!http.begin(client, url)) {
+    logLine("!! logo: no se pudo iniciar la descarga de " + String(url));
+    return false;
+  }
+
+  int codigoHttp = http.GET();
+  if (codigoHttp != 200) {
+    logLine("!! logo: HTTP " + String(codigoHttp) + " descargando " + String(url));
+    http.end();
+    return false;
+  }
+
+  const size_t esperado = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2;
+  int tamanoAnunciado = http.getSize();
+  if (tamanoAnunciado > 0 && (size_t)tamanoAnunciado != esperado) {
+    logLine("!! logo: tamano inesperado en " + String(url) + " (" + String(tamanoAnunciado) +
+            " bytes, se esperaban " + String((unsigned long)esperado) + ").");
+    http.end();
+    return false;
+  }
+
+  String rutaTmp = String(rutaSD) + ".tmp";
+  SD.remove(rutaTmp);
+  File f = SD.open(rutaTmp, FILE_WRITE);
+  if (!f) {
+    logLine("!! logo: no se pudo abrir " + rutaTmp + " para escribir en la SD.");
+    http.end();
+    return false;
+  }
+
+  WiFiClient *stream = http.getStreamPtr();
+  uint8_t buf[1024];
+  size_t totalEscrito = 0;
+  unsigned long tSinDatos = millis();
+  const unsigned long TIMEOUT_SIN_DATOS_MS = 20000;
+
+  while (http.connected() && totalEscrito < esperado) {
+    size_t disponibles = stream->available();
+    if (disponibles > 0) {
+      size_t aLeer = disponibles < sizeof(buf) ? disponibles : sizeof(buf);
+      size_t leidos = stream->readBytes(buf, aLeer);
+      if (leidos > 0) {
+        f.write(buf, leidos);
+        totalEscrito += leidos;
+        tSinDatos = millis();
+      }
+    } else {
+      if (millis() - tSinDatos > TIMEOUT_SIN_DATOS_MS) {
+        logLine("!! logo: timeout descargando " + String(url) + " (" +
+                String((unsigned long)totalEscrito) + "/" + String((unsigned long)esperado) +
+                " bytes).");
+        f.close();
+        SD.remove(rutaTmp);
+        http.end();
+        return false;
+      }
+      delay(5);
+      esp_task_wdt_reset();
+    }
+  }
+  f.close();
+  http.end();
+
+  if (totalEscrito != esperado) {
+    logLine("!! logo: descarga incompleta de " + String(url) + " (" +
+            String((unsigned long)totalEscrito) + "/" + String((unsigned long)esperado) +
+            " bytes).");
+    SD.remove(rutaTmp);
+    return false;
+  }
+
+  SD.remove(rutaSD);
+  if (!SD.rename(rutaTmp, rutaSD)) {
+    logLine("!! logo: no se pudo renombrar " + rutaTmp + " a " + String(rutaSD));
+    return false;
+  }
+
+  logLine(">> logo actualizado: " + String(rutaSD));
+  return true;
+}
+
+/** Compara la version que acaba de llegar en el poll contra la ya guardada
+ * y, si cambió, descarga el .BIN nuevo — idéntico a verificarYActualizarLogo
+ * de cafetera. Si `urlNueva` viene vacía/null (nunca se subió nada desde
+ * /admin/firmware) no hace nada. Si la descarga falla, tampoco actualiza la
+ * version cacheada — se reintenta solo en el próximo poll. */
+void verificarYActualizarLogoNexo(const char *urlNueva, long versionNueva) {
+  if (urlNueva == nullptr || strlen(urlNueva) == 0) return;
+  if (versionNueva <= 0 || versionNueva == logoNexoVersionCache) return;
+
+  logLine(">> logo: version nueva (" + String(logoNexoVersionCache) + " -> " +
+          String(versionNueva) + "), descargando...");
+
+  if (descargarLogoASD(urlNueva, RUTA_LOGO_NEXO)) {
+    logoNexoVersionCache = versionNueva;
+    guardarVersionEnSD("/LOGO2VER.TXT", logoNexoVersionCache);
+  }
+}
+
+/** Vuelca un .BIN (320x480 RGB565 big-endian) completo a pantalla, sin
+ * escalar — para el splash a pantalla completa del boot. Devuelve false
+ * ante cualquier problema (SD no disponible, archivo faltante/tamaño
+ * incorrecto, lectura cortada) sin romper nada: el llamador cae al splash
+ * vectorial de siempre. */
+bool dibujarImagenDesdeSD(const char *ruta, int w, int h) {
+  File f = SD.open(ruta, FILE_READ);
+  if (!f) return false;
+
+  const size_t esperado = (size_t)w * h * 2;
+  if ((size_t)f.size() != esperado) {
+    logLine("!! " + String(ruta) + ": tamano inesperado.");
+    f.close();
+    return false;
+  }
+
+  uint8_t filaBytes[SCREEN_WIDTH * 2];
+  uint16_t filaPixeles[SCREEN_WIDTH];
+  size_t bytesPorFila = (size_t)w * 2;
+
+  for (int fila = 0; fila < h; fila++) {
+    size_t leidos = f.read(filaBytes, bytesPorFila);
+    if (leidos != bytesPorFila) {
+      logLine("!! " + String(ruta) + ": lectura incompleta en fila " + String(fila) + ".");
+      f.close();
+      return false;
+    }
+    for (int px = 0; px < w; px++) {
+      filaPixeles[px] = ((uint16_t)filaBytes[px * 2] << 8) | filaBytes[px * 2 + 1];
+    }
+    gfx->draw16bitRGBBitmap(0, fila, filaPixeles, w, 1);
+    if ((fila & 0x3F) == 0) esp_task_wdt_reset();
+  }
+
+  f.close();
+  return true;
+}
+
+/** Badge chico: reduce LOGO2.BIN (320x480) al tamaño pedido (size x size)
+ * al vuelo por nearest-neighbor, leyendo sólo los píxeles que hacen falta
+ * (un seek+read de 2 bytes por píxel del badge — para un badge de ~50px
+ * son ~2500 lecturas chicas, nada para la SD, y esto sólo se dibuja en un
+ * cambio de pantalla, no en cada vuelta del loop). Sin buffer de fila
+ * completo: no hace falta, el badge es chico y no se recorre en orden de
+ * fila-de-origen. Devuelve false si la SD no está, falta el archivo, o el
+ * tamaño no es el esperado — el llamador cae al vector de siempre. */
+bool dibujarImagenDesdeSDEscalada(const char *ruta, int x, int y, int size) {
+  const size_t esperado = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2;
+  File f = SD.open(ruta, FILE_READ);
+  if (!f) return false;
+  if ((size_t)f.size() != esperado) {
+    f.close();
+    return false;
+  }
+
+  for (int by = 0; by < size; by++) {
+    int srcY = (int)((long)by * SCREEN_HEIGHT / size);
+    for (int bx = 0; bx < size; bx++) {
+      int srcX = (int)((long)bx * SCREEN_WIDTH / size);
+      size_t offset = ((size_t)srcY * SCREEN_WIDTH + srcX) * 2;
+      if (!f.seek(offset)) { f.close(); return false; }
+      uint8_t par[2];
+      if (f.read(par, 2) != 2) { f.close(); return false; }
+      uint16_t pixel = ((uint16_t)par[0] << 8) | par[1];
+      gfx->drawPixel(x + bx, y + by, pixel);
+    }
+    if ((by & 0x7) == 0) esp_task_wdt_reset();
+  }
+
+  f.close();
+  return true;
+}
+
+/** Badge de marca: usa el logo real descargado si está disponible: si no
+ * (sin SD, sin logo subido todavía, o falló la lectura), cae sola al
+ * ícono vectorial de siempre — nunca deja el espacio vacío. */
+void dibujarLogoMarca(int x, int y, int size, uint16_t colorRespaldo) {
+  if (sdDisponible && dibujarImagenDesdeSDEscalada(RUTA_LOGO_NEXO, x, y, size)) {
+    return;
+  }
+  dibujarLogoNexoQR(x, y, size, colorRespaldo);
+}
+
+/** Splash a pantalla completa con el logo real, para el arranque — misma
+ * idea que mostrarLogoPantallaCompleta() de cafetera. Devuelve false si no
+ * hay logo disponible (SD, archivo, o lectura): el caller cae al splash
+ * vectorial de dibujarPantallaBoot() de siempre. */
+bool mostrarLogoPantallaCompleta() {
+  if (!sdDisponible) return false;
+  if (!dibujarImagenDesdeSD(RUTA_LOGO_NEXO, SCREEN_WIDTH, SCREEN_HEIGHT)) return false;
+  gfx->flush();
+  return true;
+}
+
+// ============================================================================
 //                    MOTOR DE QR (sin cambios vs. cafetera)
 // ============================================================================
 static const uint16_t QR_BYTE_CAPACITY_ECC_LOW[] = {
@@ -517,7 +815,7 @@ void dibujarPantallaMenu() {
 
   const int badgeSize = 44;
   const int badgeX = 24, badgeY = 26;
-  dibujarLogoNexoQR(badgeX, badgeY, badgeSize, COLOR_INK);
+  dibujarLogoMarca(badgeX, badgeY, badgeSize, COLOR_INK);
   textoEn("NexoQR", badgeX + badgeSize + 12, badgeY + 14, COLOR_INK, 2);
   centrarTexto("Elegi cuantas fichas queres", 96, COLOR_INK_MUTED, 1);
 
@@ -636,7 +934,7 @@ void manejarToque(int x, int y) {
 void dibujarPantallaBoot(const String &msg) {
   gfx->fillScreen(COLOR_SIDEBAR);
   const int iconSize = 56;
-  dibujarLogoNexoQR(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK);
+  dibujarLogoMarca(SCREEN_WIDTH / 2 - iconSize / 2, SCREEN_HEIGHT / 2 - 104, iconSize, COLOR_INK);
   centrarTexto("NexoQR", SCREEN_HEIGHT / 2 - 6, COLOR_INK, 3);
   centrarTexto(msg, SCREEN_HEIGHT / 2 + 30, COLOR_INK_MUTED, 1);
   gfx->flush();
@@ -896,6 +1194,17 @@ void hacerPoll() {
   // siempre llega false, se deja el campo por compatibilidad futura.
   cachedIsCleaning = doc["is_cleaning"] | false;
 
+  // Logo de Nexo — NUEVO v1.1.0, ver sección microSD más arriba. Igual
+  // que cafetera: si el admin nunca subió nada desde /admin/firmware,
+  // estos dos campos vienen null y no se hace nada (el logo vectorial de
+  // siempre sigue andando). La version viaja en SEGUNDOS (no milisegundos
+  // — un "long" acá es de 32 bits), ya ajustado en el backend.
+  if (sdDisponible) {
+    const char *logoNexoUrl = doc["logo_nexo_url"] | (const char *)nullptr;
+    long logoNexoVerNueva = doc["logo_nexo_version"] | (long)0;
+    verificarYActualizarLogoNexo(logoNexoUrl, logoNexoVerNueva);
+  }
+
   // "Botones de fichas" — ver migración 0022 y api/display/[code]/qr.
   // El backend ya filtra ahí los que no tienen nombre/monto/qr, así que
   // acá sólo hace falta copiar lo que venga (0 a 3 elementos).
@@ -1117,7 +1426,17 @@ void setup() {
   Wire.begin(TOUCH_SDA, TOUCH_SCL);
   Wire.setClock(400000);
 
-  dibujarPantallaBoot("Iniciando...");
+  // microSD (logo de Nexo) — NUEVO v1.1.0. Si no hay tarjeta, sdDisponible
+  // queda false y el resto del firmware sigue andando exactamente igual
+  // que v1.0.0 (badge/splash vectorial de siempre, nunca bloquea nada).
+  sdDisponible = inicializarSD();
+  if (sdDisponible) {
+    logoNexoVersionCache = leerVersionDesdeSD("/LOGO2VER.TXT");
+  }
+
+  if (!mostrarLogoPantallaCompleta()) {
+    dibujarPantallaBoot("Iniciando...");
+  }
 
   WiFi.mode(WIFI_STA);
   delay(100);
