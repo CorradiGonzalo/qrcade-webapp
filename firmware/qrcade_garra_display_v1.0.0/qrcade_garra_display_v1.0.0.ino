@@ -989,7 +989,7 @@ void dibujarPantallaMenu() {
   }
 
   dibujarTituloNexoQR(30, 3, COLOR_BRAND, COLOR_BRAND_2);
-  centrarTextoNegrita("Elegi cuantas fichas queres", 72, COLOR_INK_MUTED_CLARO, 2);
+  centrarTextoNegrita("Elegi cuantas fichas queres", 68, COLOR_INK_MUTED_CLARO, 1);
 
   if (menuBotonCount == 0) {
     centrarTexto("Todavia no hay", SCREEN_HEIGHT / 2 - 10, COLOR_INK_MUTED_CLARO, 2);
