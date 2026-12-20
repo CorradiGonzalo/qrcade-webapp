@@ -138,7 +138,7 @@ static const char *BACKEND_HOST = "qrcade.dev";
 static const uint16_t BACKEND_PORT = 443;
 // Se completa en tiempo de ejecución con "/api/display/" + codigo + "/qr".
 
-static const char *FIRMWARE_VERSION = "garra_display-1.2.0";
+static const char *FIRMWARE_VERSION = "garra_display-1.2.2";
 
 // ============================================================================
 //                CONFIG DE HARDWARE — pantalla QSPI (JC3248W535)
@@ -250,6 +250,18 @@ bool leerToque(int &xOut, int &yOut) {
 // aprobado tiene fondo BLANCO (el resto de las pantallas sigue con la
 // paleta oscura de arriba, no se tocó nada de eso).
 #define COLOR_INK_MUTED_CLARO 0x424B // texto secundario sobre fondo blanco (~ rgb 65,72,95)
+
+// NUEVO v1.2.1 — colores por botón (amarillo/verde/rojo, en ese orden fijo
+// de arriba a abajo), pedido explícito del dueño: antes los 3 botones
+// usaban el mismo degradé azul-violeta de marca, ahora cada fila tiene su
+// propio color. Sólo cambia esto — el resto del menú (fondo, logo, título,
+// QR de cada botón) queda exactamente igual.
+#define COLOR_BOTON_AMARILLO_1 0xCC40 // ~ rgb 202,138,4  (mas oscuro, arriba del degrade)
+#define COLOR_BOTON_AMARILLO_2 0xFE62 // ~ rgb 250,204,21 (mas claro, abajo del degrade)
+#define COLOR_BOTON_VERDE_1    0x1407 // ~ rgb 21,128,61
+#define COLOR_BOTON_VERDE_2    0x4EF0 // ~ rgb 74,222,128 (= COLOR_OK)
+#define COLOR_BOTON_ROJO_1     0xB8E3 // ~ rgb 185,28,28
+#define COLOR_BOTON_ROJO_2     0xFB8E // ~ rgb 248,113,113
 
 // ============================================================================
 //                          BLINDAJE / HARDENING
@@ -468,13 +480,12 @@ String formatearMonto(double monto) {
 
 /** Rectángulo con degradé vertical simple (de colorArriba a colorAbajo) —
  * la librería gráfica no tiene gradientes nativos, así que se arma a
- * mano interpolando RGB565 fila por fila. A propósito son esquinas
- * CUADRADAS (no RoundRect): combinar un degradé por líneas con esquinas
- * redondeadas requeriría recortar manualmente las puntas, mucho más
- * código para una diferencia visual menor — se simplificó a propósito.
- * Se llama una sola vez por cada vez que se redibuja la pantalla (menú/
- * detalle de botón), nunca en un loop de animación, así que el costo es
- * insignificante aunque sea pixel a pixel por fila. */
+ * mano interpolando RGB565 fila por fila. Quedan esquinas CUADRADAS acá
+ * (ver redondearEsquinas() más abajo para redondearlas después, sin tener
+ * que recortar el degradé fila por fila). Se llama una sola vez por cada
+ * vez que se redibuja la pantalla (menú/detalle de botón), nunca en un
+ * loop de animación, así que el costo es insignificante aunque sea pixel
+ * a pixel por fila. */
 void fillRectGradienteV(int x, int y, int w, int h, uint16_t colorArriba, uint16_t colorAbajo) {
   int r1 = (colorArriba >> 11) & 0x1F, g1 = (colorArriba >> 5) & 0x3F, b1 = colorArriba & 0x1F;
   int r2 = (colorAbajo >> 11) & 0x1F, g2 = (colorAbajo >> 5) & 0x3F, b2 = colorAbajo & 0x1F;
@@ -485,6 +496,29 @@ void fillRectGradienteV(int x, int y, int w, int h, uint16_t colorArriba, uint16
     int b = b1 + (int)((b2 - b1) * t + 0.5f);
     uint16_t color = ((r & 0x1F) << 11) | ((g & 0x3F) << 5) | (b & 0x1F);
     gfx->drawFastHLine(x, y + fila, w, color);
+  }
+}
+
+/** NUEVO v1.2.2 — redondea las 4 esquinas de un rectángulo YA dibujado
+ * (gradiente o liso): para cada esquina, cualquier píxel del cuadradito de
+ * lado `radio` que caiga FUERA del cuarto de círculo inscripto se vuelve a
+ * pintar con `colorFondo`. Mucho más simple que recortar el degradé fila
+ * por fila con las esquinas ya redondeadas — acá se dibuja todo cuadrado
+ * como siempre (fillRectGradienteV) y después se "muerden" las 4 puntas.
+ * `colorFondo` tiene que ser el color de fondo real detrás del rectángulo
+ * (en el menú, blanco) — la única esquina que podría notarse un poquito
+ * distinta es si justo ahí pasaba el logo de fondo, pero a este radio tan
+ * chico y con el logo tan tenue no se nota en la práctica. */
+void redondearEsquinas(int x, int y, int w, int h, int radio, uint16_t colorFondo) {
+  for (int dy = 0; dy < radio; dy++) {
+    for (int dx = 0; dx < radio; dx++) {
+      long distCuadrado = (long)(radio - dx) * (radio - dx) + (long)(radio - dy) * (radio - dy);
+      if (distCuadrado <= (long)radio * radio) continue; // adentro del circulo, se deja como esta
+      gfx->drawPixel(x + dx, y + dy, colorFondo);                   // arriba-izquierda
+      gfx->drawPixel(x + w - 1 - dx, y + dy, colorFondo);           // arriba-derecha
+      gfx->drawPixel(x + dx, y + h - 1 - dy, colorFondo);           // abajo-izquierda
+      gfx->drawPixel(x + w - 1 - dx, y + h - 1 - dy, colorFondo);   // abajo-derecha
+    }
   }
 }
 
@@ -1003,7 +1037,20 @@ void dibujarPantallaMenu() {
     int slot = menuBotonSlot[i];
     const BotonFicha &b = cachedBotones[slot - 1];
 
-    fillRectGradienteV(MENU_MARGEN_LADOS, menuBotonY[i], w, menuBotonH, COLOR_BRAND, COLOR_BRAND_2);
+    // NUEVO v1.2.1 — amarillo / verde / rojo, en ese orden fijo (1er, 2do
+    // y 3er botón visible de arriba a abajo), en vez del degradé azul-
+    // violeta de marca que usaban los 3 por igual.
+    uint16_t colorBotonArriba, colorBotonAbajo;
+    switch (i) {
+      case 0: colorBotonArriba = COLOR_BOTON_AMARILLO_1; colorBotonAbajo = COLOR_BOTON_AMARILLO_2; break;
+      case 1: colorBotonArriba = COLOR_BOTON_VERDE_1;    colorBotonAbajo = COLOR_BOTON_VERDE_2;    break;
+      default: colorBotonArriba = COLOR_BOTON_ROJO_1;    colorBotonAbajo = COLOR_BOTON_ROJO_2;     break;
+    }
+    fillRectGradienteV(MENU_MARGEN_LADOS, menuBotonY[i], w, menuBotonH, colorBotonArriba, colorBotonAbajo);
+    // NUEVO v1.2.2 — vértices redondeados (en el mockup aprobado ya se
+    // veían así, en la pantalla quedaban cuadrados porque fillRectGradienteV
+    // nunca los redondeaba). Fondo real detrás del botón: blanco.
+    redondearEsquinas(MENU_MARGEN_LADOS, menuBotonY[i], w, menuBotonH, 10, COLOR_BLANCO);
 
     textoEn(b.nombre, MENU_MARGEN_LADOS + 20, menuBotonY[i] + menuBotonH / 2 - 8, COLOR_BLANCO, 2);
 
