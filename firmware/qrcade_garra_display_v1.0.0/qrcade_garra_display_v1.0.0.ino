@@ -18,19 +18,43 @@
   de cafetera). Dos usos, pedidos los dos por el dueño:
     1. Splash a pantalla completa al bootear (mostrarLogoPantallaCompleta),
        antes de conectar WiFi — igual que cafetera.
-    2. Badge chico en la esquina del menú y en la pantalla de boot/estados
-       (dibujarLogoMarca -> dibujarLogoEscaladoPromediado): el primer
-       intento (nearest-neighbor, un píxel salteado al azar por celda)
-       quedaba ilegible a ~44px. Este SÍ promedia TODO el bloque de
-       píxeles de origen que cae en cada celda del badge (area-average,
-       una sola pasada secuencial por el archivo, sin seeks) y además
-       reemplaza el fondo blanco del .BIN (pensado para la pantalla CLARA
-       de cafetera) por el oscuro del tema de garra, para que se vea como
-       si tuviera transparencia.
+    2. (Reemplazado en v1.2.0, ver abajo) Badge chico en la esquina del
+       menú — el primer intento (nearest-neighbor) quedaba ilegible a
+       ~44px, y el segundo (area-average + fondo transparentado) seguía
+       viéndose mal: el logo es arte de líneas finas (estilo QR) y a ese
+       tamaño cualquier técnica de achicado se ve como ruido, no es un bug
+       de la técnica sino un límite del propio logo a tamaño chico.
   Si la SD no está, no hay logo subido todavía, o falla la lectura: tanto
-  el splash como el badge caen solos al vectorial de siempre
-  (dibujarPantallaBoot() / dibujarLogoNexoQR()) — nunca bloquea ni rompe
-  nada de lo que ya andaba (menú, QR, touch, watchdog, pago acreditado).
+  el splash como lo de abajo caen solos a su versión vectorial de siempre
+  — nunca bloquea ni rompe nada de lo que ya andaba (menú, QR, touch,
+  watchdog, pago acreditado).
+
+  NOVEDAD v1.2.0 (pantalla de MENÚ rediseñada — mockup aprobado por el
+  dueño, dic/2026; el resto de las pantallas —boot/offline/pausa/QR de un
+  botón/pago acreditado— NO se tocó):
+  En vez del badge chico de v1.1.0, la pantalla de menú (dibujarPantallaMenu,
+  la "de reposo" con los 3 botones de fichas) ahora:
+    - Tiene fondo BLANCO (antes era COLOR_SIDEBAR, el oscuro de siempre) con
+      el logo real de Nexo de fondo, a tamaño completo de pantalla y muy
+      tenue (dibujarLogoFondoClaro: mezcla cada píxel del .BIN hacia blanco
+      al 45%, no lo deja opaco) — a ese tamaño el logo SÍ se lee bien,
+      a diferencia del badge chico. Si no hay SD/logo, la pantalla queda
+      blanca lisa (sin watermark), nunca rompe nada.
+    - El título "NexoQR" se dibuja más grande (textSize 3) y en dos colores
+      de marca ("Nexo" en azul COLOR_BRAND, "QR" en violeta COLOR_BRAND_2
+      — dibujarTituloNexoQR) en vez de un degradado píxel a píxel real: ese
+      degradado necesitaría leer/escribir directo el framebuffer del canvas
+      con una API que no podemos confirmar sin compilador local (acá no hay
+      arduino-cli para probarlo), así que se eligió el camino seguro — el
+      propio isotipo real también usa dos colores distintos para "Nexo" y
+      "QR", así que el efecto visual es consistente con la marca.
+    - El subtítulo "Elegí cuántas fichas querés" también más grande
+      (textSize 2, antes 1) y en "negrita falsa" (centrarTextoNegrita: la
+      fuente de GFX no tiene variante bold, se redibuja 1px corrido para
+      engrosar el trazo, truco clásico en displays embebidos).
+  Los botones de fichas, el QR de cada botón, el aviso de pago acreditado y
+  TODA la lógica de cobro/generación de QR NO se tocaron — mismas
+  funciones, mismas coordenadas de hit-test del touch.
   ============================================================================
   QUÉ ES ESTO (pedido explícito del dueño, dic/2026):
   Hasta ahora una garra (peluchera) mostraba todo en la pantalla de SU
@@ -114,7 +138,7 @@ static const char *BACKEND_HOST = "qrcade.dev";
 static const uint16_t BACKEND_PORT = 443;
 // Se completa en tiempo de ejecución con "/api/display/" + codigo + "/qr".
 
-static const char *FIRMWARE_VERSION = "garra_display-1.1.0";
+static const char *FIRMWARE_VERSION = "garra_display-1.2.0";
 
 // ============================================================================
 //                CONFIG DE HARDWARE — pantalla QSPI (JC3248W535)
@@ -221,6 +245,11 @@ bool leerToque(int &xOut, int &yOut) {
 #define COLOR_INK_FAINT  0x5B51 // #5b6889 — texto terciario/captions
 #define COLOR_OK         0x4EF0 // #4ade80
 #define COLOR_OK_BG      0x0943 // #0e2b18
+
+// NUEVO v1.2.0 — sólo para la pantalla de MENÚ, que desde el mockup
+// aprobado tiene fondo BLANCO (el resto de las pantallas sigue con la
+// paleta oscura de arriba, no se tocó nada de eso).
+#define COLOR_INK_MUTED_CLARO 0x424B // texto secundario sobre fondo blanco (~ rgb 65,72,95)
 
 // ============================================================================
 //                          BLINDAJE / HARDENING
@@ -385,6 +414,41 @@ void textoEn(const String &texto, int x, int y, uint16_t color, uint8_t size) {
   gfx->setTextColor(color);
   gfx->setCursor(x, y);
   gfx->print(texto);
+}
+
+/** NUEVO v1.2.0 — "negrita falsa": la fuente por defecto de GFX no tiene
+ * variante bold, así que se redibuja el texto 1px corrido a la derecha
+ * para engrosar el trazo (truco clásico en displays embebidos sin fuentes
+ * bold nativas). Sólo se usa en el subtítulo del menú, que el dueño pidió
+ * "más en negrita" porque se notaba poco. */
+void centrarTextoNegrita(const String &texto, int y, uint16_t color, uint8_t size) {
+  centrarTexto(texto, y, color, size);
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  int16_t x1, y1;
+  uint16_t w, h;
+  gfx->getTextBounds(texto, 0, 0, &x1, &y1, &w, &h);
+  int x = (SCREEN_WIDTH - (int)w) / 2;
+  gfx->setCursor(x + 1, y);
+  gfx->print(texto);
+}
+
+/** NUEVO v1.2.0 — título "NexoQR" del menú: en vez de un degradado píxel a
+ * píxel real (que necesitaría leer/escribir el framebuffer del canvas con
+ * una API que no podemos confirmar sin compilador local — acá no hay
+ * arduino-cli para probarlo), se dibuja "Nexo" en azul de marca y "QR" en
+ * violeta de marca, una al lado de la otra — mismo criterio que usa el
+ * propio isotipo real, que también separa esos dos colores. */
+void dibujarTituloNexoQR(int y, uint8_t size, uint16_t colorA, uint16_t colorB) {
+  gfx->setTextSize(size);
+  int16_t x1, y1;
+  uint16_t w1, h1, w2, h2;
+  gfx->getTextBounds("Nexo", 0, 0, &x1, &y1, &w1, &h1);
+  gfx->getTextBounds("QR", 0, 0, &x1, &y1, &w2, &h2);
+  int totalW = (int)w1 + (int)w2;
+  int x = (SCREEN_WIDTH - totalW) / 2;
+  textoEn("Nexo", x, y, colorA, size);
+  textoEn("QR", x + (int)w1, y, colorB, size);
 }
 
 /** "$1.200" — separador de miles con punto, sin decimales (los montos de
@@ -646,6 +710,55 @@ bool dibujarImagenDesdeSD(const char *ruta, int w, int h) {
   return true;
 }
 
+/** NUEVO v1.2.0 — fondo tenue para la pantalla de MENÚ (ver mockup
+ * aprobado por el dueño): mezcla cada píxel del .BIN hacia blanco según
+ * `opacidad` (0.0 = blanco puro, 1.0 = color original sin mezclar), en vez
+ * de volcarlo tal cual. Mismo patrón de lectura secuencial sin seeks que
+ * dibujarImagenDesdeSD() — acá tampoco hay escalado (el .BIN ya es
+ * 320x480, el tamaño de la pantalla), sólo se interpola el color de cada
+ * píxel antes de dibujarlo. Devuelve false ante cualquier problema (SD no
+ * disponible, archivo faltante/tamaño incorrecto, lectura cortada): el
+ * llamador se queda con la pantalla blanca lisa, sin watermark — nunca
+ * rompe nada. */
+bool dibujarLogoFondoClaro(const char *ruta, float opacidad) {
+  const size_t esperado = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2;
+  File f = SD.open(ruta, FILE_READ);
+  if (!f) return false;
+  if ((size_t)f.size() != esperado) {
+    f.close();
+    return false;
+  }
+
+  uint8_t filaBytes[SCREEN_WIDTH * 2];
+  uint16_t filaPixeles[SCREEN_WIDTH];
+
+  for (int fila = 0; fila < SCREEN_HEIGHT; fila++) {
+    size_t leidos = f.read(filaBytes, sizeof(filaBytes));
+    if (leidos != sizeof(filaBytes)) {
+      f.close();
+      return false;
+    }
+    for (int px = 0; px < SCREEN_WIDTH; px++) {
+      uint16_t pixelOrigen = ((uint16_t)filaBytes[px * 2] << 8) | filaBytes[px * 2 + 1];
+      uint8_t r5 = (pixelOrigen >> 11) & 0x1F;
+      uint8_t g6 = (pixelOrigen >> 5) & 0x3F;
+      uint8_t b5 = pixelOrigen & 0x1F;
+      uint8_t r8 = (r5 << 3) | (r5 >> 2);
+      uint8_t g8 = (g6 << 2) | (g6 >> 4);
+      uint8_t b8 = (b5 << 3) | (b5 >> 2);
+      uint8_t r = (uint8_t)(255 - (255 - r8) * opacidad);
+      uint8_t g = (uint8_t)(255 - (255 - g8) * opacidad);
+      uint8_t b = (uint8_t)(255 - (255 - b8) * opacidad);
+      filaPixeles[px] = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+    }
+    gfx->draw16bitRGBBitmap(0, fila, filaPixeles, SCREEN_WIDTH, 1);
+    if ((fila & 0x3F) == 0) esp_task_wdt_reset();
+  }
+
+  f.close();
+  return true;
+}
+
 /** Badge chico CON el logo real: a diferencia del primer intento
  * (nearest-neighbor, feo — un píxel al azar por celda), acá se promedia
  * TODO el bloque de píxeles de origen que cae en cada celda del badge
@@ -865,17 +978,22 @@ int slotTocadoEnMenu(int x, int y) {
 
 void dibujarPantallaMenu() {
   calcularLayoutMenu();
-  gfx->fillScreen(COLOR_SIDEBAR);
 
-  const int badgeSize = 44;
-  const int badgeX = 24, badgeY = 26;
-  dibujarLogoMarca(badgeX, badgeY, badgeSize, COLOR_INK, COLOR_SIDEBAR);
-  textoEn("NexoQR", badgeX + badgeSize + 12, badgeY + 14, COLOR_INK, 2);
-  centrarTexto("Elegi cuantas fichas queres", 96, COLOR_INK_MUTED, 1);
+  // NUEVO v1.2.0 — pantalla de menú con fondo blanco y el logo real de
+  // Nexo muy tenue de fondo (ver mockup aprobado por el dueño). Si no hay
+  // SD o todavía no se subió ningún logo, queda blanca lisa — nunca rompe
+  // nada, igual que el resto de los usos de la SD en este firmware.
+  gfx->fillScreen(COLOR_BLANCO);
+  if (sdDisponible) {
+    dibujarLogoFondoClaro(RUTA_LOGO_NEXO, 0.45f);
+  }
+
+  dibujarTituloNexoQR(30, 3, COLOR_BRAND, COLOR_BRAND_2);
+  centrarTextoNegrita("Elegi cuantas fichas queres", 72, COLOR_INK_MUTED_CLARO, 2);
 
   if (menuBotonCount == 0) {
-    centrarTexto("Todavia no hay", SCREEN_HEIGHT / 2 - 10, COLOR_INK_MUTED, 2);
-    centrarTexto("botones configurados", SCREEN_HEIGHT / 2 + 20, COLOR_INK_MUTED, 2);
+    centrarTexto("Todavia no hay", SCREEN_HEIGHT / 2 - 10, COLOR_INK_MUTED_CLARO, 2);
+    centrarTexto("botones configurados", SCREEN_HEIGHT / 2 + 20, COLOR_INK_MUTED_CLARO, 2);
     gfx->flush();
     return;
   }
