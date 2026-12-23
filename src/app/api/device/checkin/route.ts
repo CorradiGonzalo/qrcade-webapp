@@ -17,12 +17,50 @@ const RECONNECT_GAP_MS = 20000;
 // martilleo inútil de la red y del backend cada 5s).
 const OTA_RETRY_MS = 10 * 60 * 1000; // 10 min
 
+// NOVEDAD — protocolo de ack para comandos de cafetera (dispense, etc.),
+// ver migración 0023_device_commands_ack_protocol.sql. Antes, el backend
+// daba un comando por "entregado" apenas lo mandaba, sin esperar
+// confirmación de la placa — con wifi inestable (el caso de "Conci
+// Recambio", dic/2026) eso podía perder un pago YA cobrado por Mercado
+// Pago sin nunca habilitar la botonera, sin ningún reintento. Ahora,
+// para una cafetera que reporte firmware >= 1.2.0 (que ya sabe hablar
+// este protocolo), el comando se re-manda mientras no llegue su
+// confirmación (acked_command_ids) en un check-in posterior.
+//
+// Esto se decide acá, por el firmware_version que la PROPIA placa
+// reporta en este mismo request — no hace falta saber el `kind` de la
+// placa todavía (recién lo sabemos después del RPC), porque sólo el
+// firmware de cafetera usa el prefijo "cafe-" en FIRMWARE_VERSION. El
+// RPC igual vuelve a chequear kind='cafetera' del lado del server, como
+// cinturón y tiradores — así que aunque este chequeo se equivocara, la
+// garra nunca podría terminar usando el protocolo nuevo.
+//
+// IMPORTANTE: esto es puramente ADITIVO. Una garra, o una cafetera que
+// todavía no se actualizó por OTA, reporta una versión que no matchea
+// este patrón -> sigue recibiendo EXACTAMENTE el comportamiento de
+// siempre (ack inmediato, "commands" como array de strings), sin ningún
+// cambio de comportamiento ni de riesgo.
+function cafeteraSoportaAckDeComandos(firmwareVersion: unknown): boolean {
+  if (typeof firmwareVersion !== "string") return false;
+  const match = firmwareVersion.trim().toLowerCase().match(/^cafe-(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  // Sólo importan major/minor acá (>= 1.2.0) — el patch no cambia si
+  // soporta o no el protocolo de ack.
+  return major > 1 || (major === 1 && minor >= 2);
+}
+
 /**
  * Check-in periódico de la ESP32. No requiere sesión de usuario: se
  * autentica con la "clave de fábrica" embebida en el firmware que
  * compila el admin. Body esperado:
  *
- *   { mac, factory_key, firmware_version?, wifi_rssi?, kind? }
+ *   { mac, factory_key, firmware_version?, wifi_rssi?, kind?, acked_command_ids? }
+ *
+ * `acked_command_ids` (sólo cafetera >= 1.2.0): ids de device_commands
+ * que la placa ya procesó en el check-in anterior y confirma en éste —
+ * ver cafeteraSoportaAckDeComandos más arriba y la migración 0023.
  *
  * `kind` ('garra' | 'cafetera') sólo se usa al dar de alta una placa
  * NUEVA — define para siempre qué tipo de firmware le corresponde (ver
@@ -58,20 +96,31 @@ export async function POST(request: Request) {
     wifi_rssi: typeof body.wifi_rssi === "number" ? body.wifi_rssi : null,
   };
 
+  // Sólo lo manda una cafetera >= 1.2.0 (ver NOVEDAD arriba) — una placa
+  // vieja o una garra nunca mandan este campo, así que esto da [] y es
+  // un no-op para ellas.
+  const ackedCommandIds: string[] = Array.isArray(body.acked_command_ids)
+    ? body.acked_command_ids.filter((id: unknown): id is string => typeof id === "string")
+    : [];
+  const supportsCommandAck = cafeteraSoportaAckDeComandos(nowFields.firmware_version);
+
   // Camino rápido (99%+ de los check-ins: la placa ya está dada de alta).
   // Un solo viaje a Supabase que trae TODO lo que hace falta — placa
-  // actualizada, comandos pendientes (ya reconocidos), combos y firmware
-  // pendiente — en vez de hasta 4 viajes separados de antes. Ver
-  // migración 0010_checkin_full_rpc.sql (que a su vez terminó lo que
-  // había arrancado 0007_checkin_touch_rpc.sql). La factory_key NO se
-  // valida acá: nunca hizo falta para una placa ya existente, sólo
-  // protege el alta de una nueva más abajo.
+  // actualizada, comandos pendientes (ya reconocidos, o en el nuevo
+  // protocolo de ack: mandados-pero-pendientes-de-confirmar), combos y
+  // firmware pendiente — en vez de hasta 4 viajes separados de antes.
+  // Ver migración 0010_checkin_full_rpc.sql (que a su vez terminó lo que
+  // había arrancado 0007_checkin_touch_rpc.sql) y 0023 (protocolo de
+  // ack). La factory_key NO se valida acá: nunca hizo falta para una
+  // placa ya existente, sólo protege el alta de una nueva más abajo.
   const { data: touchResult, error: touchError } = await admin.rpc(
     "touch_device_checkin",
     {
       p_mac: mac,
       p_firmware_version: nowFields.firmware_version,
       p_wifi_rssi: nowFields.wifi_rssi,
+      p_acked_command_ids: ackedCommandIds,
+      p_supports_ack: supportsCommandAck,
     }
   );
 
@@ -227,7 +276,13 @@ export async function POST(request: Request) {
     // Sólo presente en modo "combo" — lista de opciones monto->fichas
     // para que la ESP las dibuje junto al QR (ver dibujarQRConCombos).
     ...(combos ? { combos } : {}),
-    commands: (pendingCommands ?? []).map((c) => c.command),
+    // Cafetera >= 1.2.0: {id, command} para que la placa pueda confirmar
+    // por id en el próximo check-in (acked_command_ids). Cualquier otra
+    // placa (garra, o cafetera vieja) sigue recibiendo exactamente lo de
+    // siempre: un array plano de strings, sin id.
+    commands: supportsCommandAck
+      ? (pendingCommands ?? []).map((c) => ({ id: c.id, command: c.command }))
+      : (pendingCommands ?? []).map((c) => c.command),
     // Sólo presente cuando hay una versión aceptada por el dueño para
     // instalar (o cuyo intento anterior de descarga se dio por perdido).
     // La ESP la descarga con HTTPUpdate y se reinicia sola si sale bien —
